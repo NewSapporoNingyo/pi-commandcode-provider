@@ -3,6 +3,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { describe, it } from "node:test"
+import { fileURLToPath } from "node:url"
 import {
   getCommandCodeModelsConfigPath,
   loadModelSelection,
@@ -72,10 +73,7 @@ describe("model selection INI", () => {
 
   it("ships the agreed GOAT selection and resolves its path from the plugin", async () => {
     const path = getCommandCodeModelsConfigPath({})
-    assert.ok(
-      path.endsWith("pi-commandcode-provider\\commandcode-models.ini") ||
-        path.endsWith("pi-commandcode-provider/commandcode-models.ini"),
-    )
+    assert.equal(path, fileURLToPath(new URL("../commandcode-models.ini", import.meta.url)))
     assert.deepEqual([...(await loadModelSelection(path))].sort(), DEFAULT_ENABLED_IDS)
     const contents = await readFile(path, "utf8")
     assert.match(contents, /^thinkingmachines\/inkling-2-small:free = false$/m)

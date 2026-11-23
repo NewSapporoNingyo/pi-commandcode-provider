@@ -170,6 +170,90 @@ describe("commandCodeModelsFromApiResponse()", () => {
     assert.equal(modelSupportsImageInput("unknown-new-model"), false)
   })
 
+  it("advertises the November additions from the reviewed CLI catalog", () => {
+    const effortsById = {
+      "claude-fable-5-2": ["low", "medium", "high", "xhigh", "max"],
+      "google/gemini-4-carbon": ["low", "medium", "high"],
+      "meta/muse-ember": ["low", "medium", "high", "xhigh", "max"],
+      "thinkingmachines/inkling-2-small:free": ["low", "medium", "high", "max"],
+    }
+    for (const [id, efforts] of Object.entries(effortsById)) {
+      assert.deepEqual(inputModalitiesForModel(id), ["text", "image"], id)
+      const [model] = commandCodeModelsFromApiResponse({
+        object: "list",
+        data: [{ ...API_RESPONSE.data[0], id }],
+      })
+      assert.equal(model?.reasoning, true, id)
+      assert.deepEqual(thinkingMetadataForModel(id)?.thinking?.efforts, efforts, id)
+      if (id === "thinkingmachines/inkling-2-small:free") {
+        assert.equal(model?.maxTokens, 131_072)
+      }
+    }
+    for (const id of ["reflection/beam:free", "stealth/crouton-alpha"]) {
+      assert.equal(MODEL_REASONING[id], undefined, id)
+      assert.equal(MODEL_EFFORTS[id], undefined, id)
+      assert.equal(MODEL_MAX_OUTPUT_TOKENS[id], undefined, id)
+      assert.equal(modelSupportsImageInput(id), false, id)
+    }
+  })
+
+  for (const { id, name, contextLength, input, efforts } of [
+    {
+      id: "Qwen/Qwen4-Max",
+      name: "Qwen 4 Max",
+      contextLength: 1_000_000,
+      input: ["text", "image"],
+      efforts: ["off", "low", "high", "xhigh"],
+    },
+    {
+      id: "tencent/hy4-flash",
+      name: "Tencent Hy4 Flash",
+      contextLength: 1_024_000,
+      input: ["text", "image"],
+      efforts: ["off", "high"],
+    },
+    {
+      id: "recursive/flint-v1.0:free",
+      name: "Flint",
+      contextLength: 262_144,
+      input: ["text"],
+      efforts: undefined,
+    },
+  ]) {
+    it(`advertises the command-code@1.89.2 capabilities and API routing for ${id}`, () => {
+      assert.deepEqual(inputModalitiesForModel(id), input)
+      assert.equal(MODEL_REASONING[id], true)
+      assert.deepEqual(MODEL_EFFORTS[id], efforts)
+      assert.deepEqual(thinkingMetadataForModel(id)?.thinking?.efforts, efforts)
+      assert.ok(thinkingMetadataForModel(id), "reasoning metadata must be registered")
+      assert.equal(MODEL_MAX_OUTPUT_TOKENS[id], undefined, "use the default output limit")
+      for (const contextWindow of [contextLength, 16_384]) {
+        const models = commandCodeModelsFromApiResponse({
+          object: "list",
+          data: [
+            {
+              ...API_RESPONSE.data[0],
+              id,
+              name,
+              context_length: contextWindow,
+              supported_endpoints: ["/chat/completions", "/responses"],
+            },
+          ],
+        })
+        assert.deepEqual(models, [
+          {
+            id,
+            name: `${name} (CC)`,
+            api: "openai-responses",
+            reasoning: true,
+            contextWindow,
+            maxTokens: Math.min(65_536, contextWindow),
+          },
+        ])
+      }
+    })
+  }
+
   it("advertises Qwen 3.8 Omni Flash capabilities from the CLI catalog", () => {
     const id = "Qwen/Qwen3.8-Omni-Flash"
     assert.deepEqual(inputModalitiesForModel(id), ["text", "image"])
@@ -181,6 +265,86 @@ describe("commandCodeModelsFromApiResponse()", () => {
     })
     assert.equal(models[0]?.reasoning, true)
     assert.equal(models[0]?.maxTokens, 131_072)
+  })
+
+  it("advertises the refreshed Max Prime and paid Ling capabilities", () => {
+    const qwen = "Qwen/Qwen3.8-Max-Prime"
+    const ling = "inclusionai/ling-3.1-flash"
+    assert.deepEqual(inputModalitiesForModel(qwen), ["text", "image"])
+    assert.deepEqual(inputModalitiesForModel(ling), ["text"])
+    assert.deepEqual(thinkingMetadataForModel(qwen)?.thinking?.efforts, ["low", "medium", "xhigh"])
+    assert.deepEqual(thinkingMetadataForModel(ling)?.thinking?.efforts, ["low", "medium", "high"])
+    const models = commandCodeModelsFromApiResponse({
+      object: "list",
+      data: [
+        { ...API_RESPONSE.data[0], id: qwen },
+        { ...API_RESPONSE.data[0], id: ling, context_length: 262_144 },
+      ],
+    })
+    assert.deepEqual(
+      models.map(({ reasoning, maxTokens }) => ({ reasoning, maxTokens })),
+      [
+        { reasoning: true, maxTokens: 131_072 },
+        { reasoning: true, maxTokens: 32_768 },
+      ],
+    )
+    const retired = "inclusionai/ling-3.1-flash:free"
+    assert.equal(MODEL_REASONING[retired], undefined)
+    assert.equal(MODEL_EFFORTS[retired], undefined)
+    assert.equal(MODEL_MAX_OUTPUT_TOKENS[retired], undefined)
+  })
+
+  for (const { id, input, efforts, contextWindow, maxTokens } of [
+    {
+      id: "inclusionai/ling-3.1-flash-1019",
+      input: ["text"],
+      efforts: ["low", "medium", "high"],
+      contextWindow: 1_000_000,
+      maxTokens: 262_144,
+    },
+  ]) {
+    it(`advertises the command-code@1.88.3 capabilities for ${id}`, () => {
+      assert.deepEqual(inputModalitiesForModel(id), input)
+      assert.equal(MODEL_REASONING[id], true)
+      assert.deepEqual(MODEL_EFFORTS[id], efforts)
+      assert.deepEqual(thinkingMetadataForModel(id)?.thinking?.efforts, efforts)
+      assert.equal(MODEL_MAX_OUTPUT_TOKENS[id], maxTokens)
+      for (const contextLength of [contextWindow, 16_384]) {
+        const [model] = commandCodeModelsFromApiResponse({
+          object: "list",
+          data: [{ ...API_RESPONSE.data[0], id, context_length: contextLength }],
+        })
+        assert.equal(model?.reasoning, true)
+        assert.equal(model?.contextWindow, contextLength)
+        assert.equal(model?.maxTokens, Math.min(maxTokens, contextLength))
+        assert.equal(model?.api, "openai-completions")
+      }
+    })
+  }
+
+  it("advertises MiniMax Flash and Ornith capabilities from the refreshed CLI", () => {
+    const efforts = ["low", "medium", "high", "xhigh", "max"]
+    for (const id of ["minimax/minimax-m3.1-flash"]) {
+      assert.deepEqual(inputModalitiesForModel(id), ["text", "image"])
+      assert.equal(MODEL_REASONING[id], true)
+      assert.deepEqual(thinkingMetadataForModel(id)?.thinking?.efforts, efforts)
+    }
+    for (const id of ["ornith/ornith-1.5-122b"]) {
+      assert.deepEqual(inputModalitiesForModel(id), ["text", "image"])
+      assert.equal(MODEL_REASONING[id], true)
+      assert.equal(MODEL_EFFORTS[id], undefined)
+    }
+    for (const retired of [
+      "stealth/cat-jam:free",
+      "minimax/minimax-m3.1-flash:free",
+      "ornith/ornith-1.5-122b:free",
+    ]) {
+      assert.equal(MODEL_INPUT_MODALITIES[retired], undefined)
+      assert.equal(MODEL_REASONING[retired], undefined)
+      assert.equal(MODEL_EFFORTS[retired], undefined)
+      assert.equal(MODEL_MAX_OUTPUT_TOKENS[retired], undefined)
+      assert.deepEqual(inputModalitiesForModel(retired), ["text"])
+    }
   })
 
   it("prefers host-resolved input modalities over the catalog snapshot", () => {
@@ -265,7 +429,7 @@ describe("commandCodeModelsFromApiResponse()", () => {
   })
 
   it(`uses the command-code@${COMMAND_CODE_CLI_VERSION} reasoning effort catalog`, () => {
-    const validEfforts = new Set(["minimal", "low", "medium", "high", "xhigh", "max"])
+    const validEfforts = new Set(["off", "minimal", "low", "medium", "high", "xhigh", "max"])
     assert.ok(Object.keys(MODEL_EFFORTS).length > 0)
     for (const efforts of Object.values(MODEL_EFFORTS)) {
       assert.ok(efforts.length > 0)
@@ -275,7 +439,7 @@ describe("commandCodeModelsFromApiResponse()", () => {
   })
 
   it("merges manual effort overrides over the generated catalog", () => {
-    const validEfforts = new Set(["minimal", "low", "medium", "high", "xhigh", "max"])
+    const validEfforts = new Set(["off", "minimal", "low", "medium", "high", "xhigh", "max"])
     // An empty override map is the healthy end state once upstream publishes every
     // level, so asserting it is non-empty made that state unreachable.
     for (const [modelId, efforts] of Object.entries(MODEL_EFFORT_OVERRIDES)) {

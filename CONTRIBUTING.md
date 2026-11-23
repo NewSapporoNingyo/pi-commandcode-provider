@@ -19,8 +19,6 @@ npm run format:check
 npm run test:unit
 npm run test:models
 npm run test:oauth
-npm run test:abort
-npm run test:stream
 npm run test:pi-isolated
 npm run test:pi-authenticated
 npm run test:pi-local
@@ -45,32 +43,93 @@ Both commands accept additional pi arguments after `--`, for example `npm run pi
 Run the transport-specific live tests with separate credentials:
 
 ```sh
-COMMANDCODE_E2E_GO_API_KEY_FILE=/path/to/go-key npm run test:e2e:live:go
 COMMANDCODE_E2E_GOAT_API_KEY_FILE=/path/to/goat-key npm run test:e2e:live:goat
 COMMANDCODE_E2E_PROVIDER_API_KEY_FILE=/path/to/provider-key npm run test:e2e:live:provider
 ```
 
-Use `npm run test:e2e:live:all` with the Go and GOAT file variables to run both subscription transports sequentially. Store keys in a secret manager and export each one to a new mode-`0600` temporary file for the test; never add key files to the repository. Direct `*_API_KEY` variables are intended primarily for protected CI secrets.
+Use `npm run test:e2e:live:all` with the GOAT and Provider file variables to run both entitled profiles sequentially. Store keys in a secret manager and export each one to a new mode-`0600` temporary file for the test; never add key files to the repository. Direct `*_API_KEY` variables are intended primarily for protected CI secrets.
 
 ### pi end-to-end
 
 `tests/test-pi-local.mjs` runs the extension inside a real `pi` binary against a mock Command Code API, including every credential source (`/login` OAuth and API-key credentials, `--api-key`, env keys). It skips locally when `pi` is not on `PATH`; CI installs pi and runs it as part of `npm test` with `PI_LOCAL_REQUIRED=1`. Point `PI_BIN` at another pi executable to test against a specific version.
 
+### Entrypoint static validation
+
+`npm run typecheck` checks the host-independent source, unit tests, and maintenance
+scripts. The extension entrypoint has a separate **required CI gate** against the
+real declarations of the Pi package installed for the integration tests:
+
+```sh
+npm run typecheck:entrypoint -- "$(npm root -g)/@earendil-works/pi-coding-agent"
+```
+
+For a non-npm/global installation, pass the installed package directory containing
+Pi's `package.json` (not the CLI wrapper). If the optional Pi peers are already
+resolvable from the checkout, the directory argument may be omitted. This command
+fails when host declarations are missing; it never installs packages or silently
+skips. It uses `tsconfig.entrypoint.json` and also compiles the positive/negative
+contracts in `tests/types/entrypoint.ts`. No ambient host stubs, error baseline,
+private host dependencies, or broad boundary casts stand in for the real types.
+`skipLibCheck` is inherited from the unit project: upstream declaration internals
+are not audited, but our source and its use of the host contracts are checked.
+
+This static gate targets Pi's public declarations. Real Pi **and** Oh My Pi mock
+integration tests remain necessary to cover runtime exports, loader aliases, and
+Provider API entitlement and transport behavior; this does not claim an OMP declaration-level check.
+
 ### Oh My Pi compatibility
 
 `tests/test-omp-compat.mjs` runs the extension inside a real `omp` binary against a mock Command Code API. It skips locally when `omp` is not on `PATH`; CI installs Oh My Pi and runs it as a required check with `OMP_COMPAT_REQUIRED=1`, so a change that only loads on pi fails CI instead of the next `omp plugin install`.
 
-To run it locally, point `OMP_BIN` at an omp executable (Oh My Pi needs Bun ≥ 1.3.14):
+To run it locally, point `OMP_BIN` at an omp executable (OMP 18.16.0 requires Bun ≥ 1.4.4; check the installed version's engine requirements):
 
 ```sh
 npm install -g @oh-my-pi/pi-coding-agent
 OMP_BIN="$(npm prefix -g)/bin/omp" node tests/test-omp-compat.mjs
 ```
 
+### Protocol and host contracts
+
+`npm run test:host-protocols` checks the helper regressions, then runs available Pi
+and OMP binaries against loopback mocks over Chat Completions, Responses and
+Anthropic Messages. It verifies system instructions, reasoning replay (including
+encrypted/signed reasoning), two tool-call/result pairs, and actual image payloads
+on the follow-up request. Homes and credentials are synthetic and isolated; no
+live API calls are made. Set `COMMANDCODE_CONTRACT_HOST=pi` or `omp` to select a
+host. `PI_LOCAL_REQUIRED=1` and `OMP_COMPAT_REQUIRED=1` make missing selected hosts
+fail instead of skip. `PI_BIN` and `OMP_BIN` select explicit binaries.
+
+`npm run test:routing` covers persisted endpoint choices and private recovery
+backups. `npm run test:routing-hosts` drives the real Pi and OMP RPC lifecycles:
+command, catalog refresh, emitted wire, reasoning/tool follow-up, auto reset,
+restart, malformed-file warning and explicit repair. It uses the same host
+selection/required flags and bounded process helper as the protocol contracts.
+Both suites run in `npm test`; the OMP CI job also requires the routing-host
+suite, and the package smoke runner targets the installed artifact.
+
+The fixtures depend on reasoning and image capabilities for DeepSeek V4.1 Flash,
+Muse Spark 1.3 and Claude Sonnet 4.6. A preflight extension checks those catalog
+capabilities, the common `high` thinking effort and routing rules in the tested
+checkout or installed package before registering tools. Responses also checks that a long native item-ID suffix does
+not leak into replayed call IDs.
+
+Host timeouts signal the isolated POSIX process group with SIGTERM then SIGKILL,
+including descendants that retain inherited pipes. On Windows only the direct
+child is signalled. The helper normally waits for `close` and retains late output;
+if stdio still has not closed after the final grace period, it destroys its read
+pipes, unreferences the child and fails with cleanup explicitly unconfirmed.
+This bounds the runner, not arbitrary descendants that escape the process group.
+
+PR CI continues to test `@latest` hosts with the required Pi entrypoint gate and
+Bun 1.4.4 for OMP. No older host baseline or weekly-only drift gate is introduced.
+The package smoke runner also executes these contracts against the installed
+artifact; see `RELEASE.md` for that separately authorized installation.
+
 Before opening a PR, run:
 
 ```sh
 npm test
+npm run typecheck:entrypoint -- /path/to/installed/@earendil-works/pi-coding-agent
 npm run format:check
 git diff --check
 ```

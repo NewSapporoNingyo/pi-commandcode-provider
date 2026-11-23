@@ -9,7 +9,14 @@ import assert from "node:assert/strict"
 import { describe, it } from "node:test"
 
 import { startAuthServer, type AuthCallback } from "../src/auth-server.ts"
-import { getApiKey, login, refreshToken, sanitizeApiKey, validateApiKey } from "../src/oauth.ts"
+import {
+  getApiKey,
+  login,
+  refreshToken,
+  sanitizeApiKey,
+  validateApiKey,
+  validationApiBase,
+} from "../src/oauth.ts"
 
 /**
  * Helper: wait for an HTTP server to close, or resolve immediately if already closed.
@@ -109,6 +116,128 @@ describe("startAuthServer()", () => {
     assert.equal(validResponse.status, 200)
     assert.equal((await waitForCallback).apiKey, "user_valid")
     await waitForClose(server)
+  })
+
+  it("rejects untrusted browser origins before handling callback errors", async () => {
+    const { server, port, waitForCallback } = await startAuthServer({
+      startPort: 0,
+      expectedState: "trusted-state",
+    })
+
+    // text/plain avoids preflight, so CORS response headers alone cannot protect side effects.
+    const rejected = await fetch(`http://127.0.0.1:${port}/callback`, {
+      method: "POST",
+      headers: { "Content-Type": "text/plain", Origin: "https://untrusted.example" },
+      body: JSON.stringify({ error: "access_denied", error_description: "forged cancellation" }),
+    })
+    assert.equal(rejected.status, 403)
+    assert.equal(server.listening, true)
+
+    const accepted = await fetch(`http://127.0.0.1:${port}/callback`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Origin: "https://commandcode.ai" },
+      body: JSON.stringify({
+        apiKey: "user_legitimate",
+        state: "trusted-state",
+        userId: "user_123",
+        userName: "Test User",
+        keyName: "test-key",
+      }),
+    })
+    assert.equal(accepted.status, 200)
+    assert.equal((await waitForCallback).apiKey, "user_legitimate")
+    await waitForClose(server)
+  })
+
+  it("ignores callback errors that do not carry the state token", async () => {
+    const { server, port, waitForCallback } = await startAuthServer({
+      startPort: 0,
+      expectedState: "trusted-state",
+    })
+
+    // A trusted origin (or an origin-less local client) must still prove it
+    // received the state token before it can cancel the pending login.
+    const missingState = await fetch(`http://127.0.0.1:${port}/callback`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ error: "access_denied", error_description: "forged cancellation" }),
+    })
+    assert.equal(missingState.status, 403)
+    assert.equal(server.listening, true)
+
+    const wrongState = await fetch(`http://127.0.0.1:${port}/callback`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Origin: "https://commandcode.ai" },
+      body: JSON.stringify({ error: "server_error", state: "wrong-state" }),
+    })
+    assert.equal(wrongState.status, 403)
+    assert.equal(server.listening, true)
+
+    const accepted = await fetch(`http://127.0.0.1:${port}/callback`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Origin: "https://commandcode.ai" },
+      body: JSON.stringify({
+        apiKey: "user_legitimate",
+        state: "trusted-state",
+        userId: "user_123",
+        userName: "Test User",
+        keyName: "test-key",
+      }),
+    })
+    assert.equal(accepted.status, 200)
+    assert.equal((await waitForCallback).apiKey, "user_legitimate")
+    await waitForClose(server)
+  })
+
+  it("honors callback errors that carry the state token", async () => {
+    const { server, port, waitForCallback } = await startAuthServer({
+      startPort: 0,
+      expectedState: "trusted-state",
+    })
+    const errorPromise: Promise<string> = waitForCallback.then(
+      () => {
+        throw new Error("Expected callback to reject")
+      },
+      (e: Error) => e.message,
+    )
+
+    const response = await fetch(`http://127.0.0.1:${port}/callback`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Origin: "https://commandcode.ai" },
+      body: JSON.stringify({
+        error: "access_denied",
+        error_description: "User cancelled",
+        state: "trusted-state",
+      }),
+    })
+    assert.equal(response.status, 200)
+    assert.match(await errorPromise, /User cancelled/)
+    await waitForClose(server)
+  })
+
+  it("rejects the local development origin", async () => {
+    const { server, port } = await startAuthServer({ startPort: 0, expectedState: "s" })
+    const response = await fetch(`http://127.0.0.1:${port}/callback`, {
+      method: "POST",
+      headers: { "Content-Type": "text/plain", Origin: "http://localhost:3000" },
+      body: JSON.stringify({ error: "access_denied", state: "s" }),
+    })
+    assert.equal(response.status, 403)
+    assert.equal(server.listening, true)
+    server.close()
+  })
+
+  it("rejects untrusted browser preflights", async () => {
+    const { server, port } = await startAuthServer({ startPort: 0 })
+    const response = await fetch(`http://127.0.0.1:${port}/callback`, {
+      method: "OPTIONS",
+      headers: {
+        Origin: "https://untrusted.example",
+        "Access-Control-Request-Headers": "content-type",
+      },
+    })
+    assert.equal(response.status, 403)
+    server.close()
   })
 
   it("rejects when the callback indicates access_denied", async () => {
@@ -215,16 +344,77 @@ describe("OAuth functions", () => {
     assert.equal(getApiKey(creds), "access-key")
   })
 
-  it("refreshToken returns updated far-future expiry", async () => {
+  it("refreshToken checks the key with whoami and returns it with a new expiry", async () => {
     const creds = {
       refresh: "my-api-key",
       access: "my-api-key",
       expires: Date.now() - 1000, // already expired
     }
-    const result = await refreshToken(creds)
+    let authorization: string | null = null
+    const result = await refreshToken(creds, undefined, {
+      fetchImpl: (_input, init) => {
+        authorization = new Headers(init?.headers).get("authorization")
+        return Promise.resolve(new Response(JSON.stringify({ user: {} }), { status: 200 }))
+      },
+    })
+    assert.equal(authorization, "Bearer my-api-key")
     assert.equal(result.access, "my-api-key")
     assert.equal(result.refresh, "my-api-key")
     assert.ok(result.expires > Date.now(), "expiry should be in the future")
+  })
+
+  it("refreshToken fails with 401 invalid_token when Command Code rejects the stored key", async () => {
+    // Oh My Pi signs out a stored OAuth credential when its refresh fails with
+    // `invalid_token` in the message, or with `401` and no sign of a network
+    // problem. Without that, it keeps selecting the revoked key and every
+    // request returns 401.
+    await assert.rejects(
+      refreshToken({ refresh: "revoked-key", access: "revoked-key", expires: 0 }, undefined, {
+        fetchImpl: () => Promise.resolve(new Response("unauthorized", { status: 401 })),
+      }),
+      (error: unknown) =>
+        error instanceof Error &&
+        /\b401\b/.test(error.message) &&
+        /invalid_token/.test(error.message),
+    )
+  })
+
+  it("refreshToken error on a 503 from whoami mentions neither 401 nor invalid_token", async () => {
+    await assert.rejects(
+      refreshToken({ refresh: "key", access: "key", expires: 0 }, undefined, {
+        fetchImpl: () => Promise.resolve(new Response("busy", { status: 503 })),
+      }),
+      (error: unknown) => error instanceof Error && !/\b401\b|invalid_token/.test(error.message),
+    )
+  })
+
+  it("refreshToken honors the host's abort signal and fails without 401 or invalid_token", async () => {
+    // Hosts call refreshToken(credentials, signal). Cancellation must stop the
+    // whoami request, even if fetch ignores the signal. Its error must not
+    // contain 401 or invalid_token, or OMP would sign the credential out.
+    const host = new AbortController()
+    let requestSignal: AbortSignal | undefined
+    const refresh = refreshToken({ refresh: "key", access: "key", expires: 0 }, host.signal, {
+      fetchImpl: (_input, init) => {
+        requestSignal = init?.signal ?? undefined
+        return new Promise<Response>(() => {})
+      },
+    })
+    host.abort()
+    await assert.rejects(
+      refresh,
+      (error: unknown) => error instanceof Error && !/\b401\b|invalid_token/.test(error.message),
+    )
+    assert.equal(requestSignal?.aborted, true)
+
+    const resolvingFetch: typeof fetch = () =>
+      Promise.resolve(new Response(JSON.stringify({ user: {} })))
+    await assert.rejects(
+      refreshToken({ refresh: "key", access: "key", expires: 0 }, AbortSignal.abort(), {
+        fetchImpl: resolvingFetch,
+      }),
+      (error: unknown) => error instanceof Error && !/\b401\b|invalid_token/.test(error.message),
+    )
   })
 
   it("sanitizeApiKey removes paste markers, control chars, and whitespace", () => {
@@ -241,6 +431,83 @@ describe("OAuth functions", () => {
       }),
       /Invalid Command Code API key/,
     )
+  })
+
+  it("validates against the configured API base like the chat transports", async () => {
+    assert.equal(validationApiBase({}), "https://api.commandcode.ai")
+    assert.equal(
+      validationApiBase({ COMMANDCODE_API_BASE: "http://127.0.0.1:4321/provider/v1" }),
+      "http://127.0.0.1:4321",
+    )
+    assert.equal(
+      validationApiBase({ COMMANDCODE_API_BASE: "http://127.0.0.1:4321/provider/v1/" }),
+      "http://127.0.0.1:4321",
+    )
+
+    const originalBase = process.env.COMMANDCODE_API_BASE
+    process.env.COMMANDCODE_API_BASE = "http://127.0.0.1:4321/provider/v1"
+    try {
+      let requestedUrl = ""
+      await validateApiKey("valid-key", {
+        fetchImpl: (input) => {
+          requestedUrl = String(input)
+          return Promise.resolve(new Response(JSON.stringify({ user: {} }), { status: 200 }))
+        },
+      })
+      assert.equal(requestedUrl, "http://127.0.0.1:4321/alpha/whoami")
+    } finally {
+      if (originalBase === undefined) delete process.env.COMMANDCODE_API_BASE
+      else process.env.COMMANDCODE_API_BASE = originalBase
+    }
+  })
+
+  it("does not fall back to production for an explicitly empty base", async () => {
+    assert.equal(validationApiBase({ COMMANDCODE_API_BASE: "" }), "")
+    const originalBase = process.env.COMMANDCODE_API_BASE
+    process.env.COMMANDCODE_API_BASE = ""
+    try {
+      let requestedUrl = ""
+      await validateApiKey("synthetic-key", {
+        fetchImpl: (input) => {
+          requestedUrl = String(input)
+          return Promise.resolve(new Response(null, { status: 200 }))
+        },
+      })
+      assert.equal(requestedUrl, "/alpha/whoami")
+    } finally {
+      if (originalBase === undefined) delete process.env.COMMANDCODE_API_BASE
+      else process.env.COMMANDCODE_API_BASE = originalBase
+    }
+  })
+
+  it("times out a stalled whoami request even when fetch ignores the signal", async () => {
+    const started = Date.now()
+    await assert.rejects(
+      validateApiKey("stalled-key", {
+        timeoutMs: 20,
+        fetchImpl: () => new Promise<Response>(() => {}),
+      }),
+      /Could not validate the Command Code API key: request timed out after 20ms/,
+    )
+    assert.ok(Date.now() - started < 1_000)
+  })
+
+  it("reports the timeout when fetch honors the abort signal", async () => {
+    let aborted = false
+    await assert.rejects(
+      validateApiKey("stalled-key", {
+        timeoutMs: 20,
+        fetchImpl: (_input, init) =>
+          new Promise<Response>((_resolve, reject) => {
+            init?.signal?.addEventListener("abort", () => {
+              aborted = true
+              reject(init.signal?.reason)
+            })
+          }),
+      }),
+      /request timed out after 20ms/,
+    )
+    assert.equal(aborted, true)
   })
 })
 

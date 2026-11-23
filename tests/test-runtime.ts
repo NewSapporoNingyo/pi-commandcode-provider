@@ -1,8 +1,10 @@
+import "./test-diagnostics.ts"
 import assert from "node:assert/strict"
 import { describe, it } from "node:test"
 
 import {
   createCommandCodeRuntime,
+  redactDiagnosticText,
   type CommandCodeCommandContext,
   type CommandCodeRuntimeApi,
 } from "../src/runtime.ts"
@@ -87,6 +89,29 @@ function deferred<T>(): {
   return { promise, resolve: resolvePromise, reject: rejectPromise }
 }
 
+describe("redactDiagnosticText()", () => {
+  it("drops all URL queries, fragments, and userinfo, not only known secret parameters", () => {
+    assert.equal(
+      redactDiagnosticText(
+        "GET https://name:synthetic-password@api.test/models?custom=private#fragment failed",
+      ),
+      "GET https://api.test/models failed",
+    )
+  })
+
+  it("strips URL queries and applies the shared credential redaction", () => {
+    const redacted = redactDiagnosticText(
+      "GET https://api.commandcode.ai/provider/v1/models?api_key=user_secret_value#frag failed: " +
+        "Bearer user_secret_value access_token=user_secret_value sk-abcdefghijklmnopqrstuvwxyz",
+    )
+    assert.doesNotMatch(redacted, /user_secret_value/)
+    assert.doesNotMatch(redacted, /sk-abcdefghijklmnopqrstuvwxyz/)
+    assert.match(redacted, /https:\/\/api\.commandcode\.ai\/provider\/v1\/models failed/)
+    assert.match(redacted, /Bearer \[redacted\]/)
+    assert.match(redacted, /access_token=\[redacted\]/)
+  })
+})
+
 describe("Command Code runtime", () => {
   it("keeps default warning diagnostics off the console and available in status", async (t) => {
     const warn = t.mock.method(console, "warn", () => {})
@@ -117,6 +142,39 @@ describe("Command Code runtime", () => {
     assert.equal(warn.mock.callCount(), 0)
   })
 
+  it("keeps stream warnings visible across catalog refreshes without replacing catalog warnings", async () => {
+    const pi = new ExtensionAPITestDouble()
+    const context = new CommandContext()
+    let streamWarning: string | undefined
+    let catalogWarning: string | undefined = "Catalog warning"
+    const runtime = createCommandCodeRuntime(pi, {
+      endpoint: "https://api.commandcode.ai/provider/v1/models",
+      configPath: "/tmp/commandcode-models.ini",
+      cachePath: "/tmp/commandcode-models.json",
+      loadSelection: async () => new Set([FIRST_MODEL.id]),
+      loadModels: async () => loaded([FIRST_MODEL], "live", catalogWarning),
+      loadCachedModels: async () => [],
+      createProviderConfig: (models) => ({ models }),
+      getStreamWarning: () => streamWarning,
+    })
+    await runtime.initialize()
+    streamWarning = "Unsupported reasoning shape token=user_secret_value"
+    await runtime.refresh()
+    assert.equal(runtime.getStatus().warning, "Catalog warning")
+    await pi.commands.get("commandcode-status")!("", context)
+    const notification = context.notifications.at(-1)!
+    assert.equal(notification.type, "warning")
+    assert.match(notification.message, /stream warning: Unsupported reasoning shape/)
+    assert.doesNotMatch(notification.message, /user_secret_value/)
+    assert.match(notification.message, /warning: Catalog warning/)
+    catalogWarning = undefined
+    await runtime.refresh()
+    await pi.commands.get("commandcode-status")!("", context)
+    assert.equal(context.notifications.at(-1)?.type, "warning")
+    assert.match(context.notifications.at(-1)?.message ?? "", /stream warning:/)
+    assert.equal(runtime.getStatus().warning, undefined)
+  })
+
   it("registers refresh and status commands and exposes redacted state", async () => {
     const pi = new ExtensionAPITestDouble()
     const context = new CommandContext()
@@ -137,7 +195,10 @@ describe("Command Code runtime", () => {
     })
 
     const initialization = runtime.initialize()
-    assert.deepEqual([...pi.commands.keys()], ["commandcode-refresh", "commandcode-status"])
+    assert.deepEqual(
+      [...pi.commands.keys()],
+      ["commandcode-diagnostics", "commandcode-refresh", "commandcode-status"],
+    )
     await new Promise((resolve) => setImmediate(resolve))
     assert.equal(runtime.getStatus().refreshing, true)
     assert.equal(runtime.getStatus().lastAttempt, now)
@@ -242,6 +303,39 @@ describe("Command Code runtime", () => {
     assert.equal(context.notifications.at(-1)?.type, "info")
     assert.match(context.notifications.at(-1)?.message ?? "", /2 models from live/)
     assert.deepEqual(pi.providers.at(-1)?.models, [FIRST_MODEL, SECOND_MODEL])
+  })
+
+  it("resets the transport probe when the user refreshes the catalog", async () => {
+    const pi = new ExtensionAPITestDouble()
+    const context = new CommandContext()
+    let transport: "unknown" | "provider" = "provider"
+    let resetCalls = 0
+    const runtime = createCommandCodeRuntime(pi, {
+      endpoint: "https://api.commandcode.ai/provider/v1/models",
+      configPath: "/tmp/commandcode-models.ini",
+      cachePath: "/tmp/commandcode-models.json",
+      loadSelection: async () => new Set([FIRST_MODEL.id]),
+      loadModels: async () => loaded([FIRST_MODEL]),
+      loadCachedModels: async () => [],
+      createProviderConfig: (models) => ({ models }),
+      getTransport: () => transport,
+      resetTransport: () => {
+        resetCalls += 1
+        transport = "unknown"
+      },
+      logWarning: () => {},
+    })
+
+    await runtime.initialize()
+    assert.equal(resetCalls, 0, "startup and background refreshes keep the probe")
+    assert.equal(runtime.getStatus().transport, "provider")
+
+    const refreshCommand = pi.commands.get("commandcode-refresh")
+    assert.ok(refreshCommand)
+    await refreshCommand("", context)
+    assert.equal(resetCalls, 1)
+    assert.equal(runtime.getStatus().transport, "unknown")
+    assert.equal(context.notifications.at(-1)?.type, "info")
   })
 
   it("registers the cached catalog immediately and refreshes it in the background", async () => {

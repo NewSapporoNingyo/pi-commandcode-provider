@@ -1,5 +1,6 @@
 import type { CommandCodeModel, LoadCommandCodeModelsResult } from "./models.ts"
 import { filterSelectedModels } from "./model-selection.ts"
+import { redactCommandCodeErrorText } from "./overflow.ts"
 
 export interface CommandCodeUi {
   notify(message: string, type?: "info" | "warning" | "error"): void
@@ -7,8 +8,9 @@ export interface CommandCodeUi {
 
 export interface CommandCodeCommandContext {
   ui: CommandCodeUi
-  model?: { provider: string; id: string }
   waitForIdle?: () => Promise<void>
+  /** Currently selected model, when the host exposes one to command handlers. */
+  model?: { provider: string; id: string }
 }
 
 export interface CommandCodeRuntimeApi<
@@ -37,13 +39,17 @@ export interface CommandCodeRuntimeOptions<TProviderConfig> {
   /** Cached catalog only; resolves to an empty list when no valid cache exists. */
   loadCachedModels: (enabledModelIds: ReadonlySet<string>) => Promise<readonly CommandCodeModel[]>
   createProviderConfig: (models: readonly CommandCodeModel[]) => TProviderConfig
-  getTransport?: () => "unknown" | "provider" | "generate"
+  getTransport?: () => "unknown" | "provider"
+  /** Reset the latest transport status on an explicit catalog refresh. */
+  resetTransport?: () => void
+  getDiagnostics?: (model: CommandCodeCommandContext["model"]) => string
+  getStreamWarning?: () => string | undefined
   now?: () => number
   logWarning?: (message: string) => void
 }
 
 export interface CommandCodeRuntimeStatus {
-  transport: "unknown" | "provider" | "generate"
+  transport: "unknown" | "provider"
   source: LoadCommandCodeModelsResult["source"]
   modelCount: number
   lastSuccess?: number
@@ -54,6 +60,7 @@ export interface CommandCodeRuntimeStatus {
   unavailableModelIds: readonly string[]
   endpoint: string
   warning?: string
+  streamWarning?: string
   refreshing: boolean
 }
 
@@ -79,15 +86,13 @@ function redactUrl(value: string): string {
   }
 }
 
+/**
+ * Diagnostics drop URL query strings and fragments entirely, then apply the
+ * same credential redaction as error messages so both surfaces agree.
+ */
 export function redactDiagnosticText(value: string): string {
   const redactedUrls = value.replace(/https?:\/\/[^\s)]+/gi, (match) => redactUrl(match))
-  return redactedUrls
-    .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]+/gi, `Bearer ${REDACTED}`)
-    .replace(/\b(?:user|cc)_[A-Za-z0-9_-]{8,}\b/gi, REDACTED)
-    .replace(/\b(?:api[-_ ]?key|token|secret|password)\s*[=:]\s*[^\s,;)]+/gi, (match) => {
-      const separator = match.match(/\s*[=:]\s*/)?.[0] ?? "="
-      return `${match.slice(0, match.indexOf(separator))}${separator}${REDACTED}`
-    })
+  return redactCommandCodeErrorText(redactedUrls)
 }
 
 export function redactEndpoint(value: string): string {
@@ -114,6 +119,9 @@ export function formatCommandCodeStatus(status: CommandCodeRuntimeStatus): strin
   ]
 
   lines.push(`warning: ${status.warning ? redactDiagnosticText(status.warning) : "none"}`)
+  if (status.streamWarning) {
+    lines.push(`stream warning: ${redactDiagnosticText(status.streamWarning)}`)
+  }
   return lines.join("\n")
 }
 
@@ -158,6 +166,7 @@ export class CommandCodeRuntime<TProviderConfig, TContext extends CommandCodeCom
       ...this.status,
       unavailableModelIds: [...this.status.unavailableModelIds],
       transport: this.options.getTransport?.() ?? "unknown",
+      streamWarning: this.options.getStreamWarning?.(),
     }
   }
 
@@ -359,6 +368,12 @@ export class CommandCodeRuntime<TProviderConfig, TContext extends CommandCodeCom
   }
 
   private registerCommands(): void {
+    this.pi.registerCommand("commandcode-diagnostics", {
+      description: "Show a content-free support report (no prompts, keys or local paths)",
+      handler: async (_args, ctx) => {
+        ctx.ui.notify(this.options.getDiagnostics?.(ctx.model) ?? "Diagnostics unavailable", "info")
+      },
+    })
     this.pi.registerCommand("commandcode-refresh", {
       description: "Refresh the Command Code model catalog",
       handler: async (_args, ctx) => {
@@ -367,6 +382,7 @@ export class CommandCodeRuntime<TProviderConfig, TContext extends CommandCodeCom
         // A manual refresh re-reads the INI after an older background refresh finishes.
         // Other overlapping refreshes still share their existing request.
         if (this.refreshPromise) await this.refreshPromise
+        this.options.resetTransport?.()
         const result = await this.refresh()
         if (result.refreshed) {
           ctx.ui.notify(
@@ -386,7 +402,12 @@ export class CommandCodeRuntime<TProviderConfig, TContext extends CommandCodeCom
       description: "Show redacted Command Code provider diagnostics",
       handler: async (_args, ctx) => {
         const status = this.getStatus()
-        ctx.ui.notify(formatCommandCodeStatus(status), status.warning ? "warning" : "info")
+        ctx.ui.notify(
+          [formatCommandCodeStatus(status), this.options.getDiagnostics?.(ctx.model)]
+            .filter(Boolean)
+            .join("\n"),
+          status.warning || status.streamWarning ? "warning" : "info",
+        )
       },
     })
   }

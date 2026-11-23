@@ -1,3 +1,4 @@
+# Coupled to maintenance-alert.yml and maintenance-alert.mjs; tested together.
 name: Command Code catalog sync
 
 on:
@@ -8,14 +9,21 @@ on:
       - "src/model-selection.ts"
       - "tests/test-model-selection.ts"
       - ".github/scripts/check-commandcode-model-metadata.ts"
+      - ".github/scripts/check-commandcode-pricing.ts"
       - ".github/workflows/model-metadata.yml"
       - "README.md"
+      - "package.json"
       - "src/commandcode-catalog-overrides.ts"
       - "src/commandcode-catalog.ts"
-      - "src/core.ts"
+      - "src/transport.ts"
+      - "src/cost.ts"
       - "src/models.ts"
+      - "src/pricing.ts"
+      - "tests/fixtures/commandcode-pricing-page-haiku-5-5.html"
+      - "tests/fixtures/commandcode-pricing-page.html"
       - "tests/test-model-metadata-check.ts"
       - "tests/test-models.ts"
+      - "tests/test-pricing-check.ts"
   schedule:
     - cron: "17 6 * * *"
   workflow_dispatch:
@@ -32,18 +40,28 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 20
           cache: npm
           registry-url: https://registry.npmjs.org
       - run: npm ci
       - name: Compare with the latest Command Code CLI
-        run: npm run check:commandcode-catalog | tee commandcode-catalog-report.md
+        shell: bash
+        run: npm run --silent check:commandcode-catalog 2>&1 | tee commandcode-catalog-report.md
       - name: Publish catalog report
         if: always()
-        run: cat commandcode-catalog-report.md >> "$GITHUB_STEP_SUMMARY"
+        run: |
+          if [ -f commandcode-catalog-report.md ]; then cat commandcode-catalog-report.md >> "$GITHUB_STEP_SUMMARY"; fi
+      - name: Compare official pricing
+        if: always()
+        shell: bash
+        run: npm run --silent check:commandcode-pricing 2>&1 | tee commandcode-pricing-report.md
+      - name: Publish pricing report
+        if: always()
+        run: |
+          if [ -f commandcode-pricing-report.md ]; then cat commandcode-pricing-report.md >> "$GITHUB_STEP_SUMMARY"; fi
 
   sync:
     if: github.event_name != 'pull_request'
@@ -53,27 +71,29 @@ jobs:
       contents: write
       pull-requests: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 20
           cache: npm
           registry-url: https://registry.npmjs.org
       - run: npm ci
       - name: Synchronize with the latest Command Code CLI
-        run: npm run sync:commandcode-catalog | tee commandcode-catalog-report.md
+        shell: bash
+        run: npm run --silent sync:commandcode-catalog 2>&1 | tee commandcode-catalog-report.md
       - name: Format and verify synchronized files
         run: |
-          npm run format -- src/commandcode-catalog.ts src/commandcode-catalog-overrides.ts README.md
+          npx --no-install prettier --write src/commandcode-catalog.ts src/commandcode-catalog-overrides.ts README.md
           npm run typecheck
           npm run test:models
           npm run format:check
           git diff --check
       - name: Publish catalog report
         if: always()
-        run: cat commandcode-catalog-report.md >> "$GITHUB_STEP_SUMMARY"
+        run: |
+          if [ -f commandcode-catalog-report.md ]; then cat commandcode-catalog-report.md >> "$GITHUB_STEP_SUMMARY"; fi
       - name: Create or update synchronization PR
-        uses: peter-evans/create-pull-request@v8
+        uses: peter-evans/create-pull-request@3ffccacd46053766916f087ce41d627c0b8cf2d1 # v8
         with:
           branch: automation/commandcode-catalog
           delete-branch: true
@@ -97,3 +117,11 @@ jobs:
             src/commandcode-catalog.ts
             src/commandcode-catalog-overrides.ts
             README.md
+      - name: Compare official pricing
+        if: always()
+        shell: bash
+        run: npm run --silent check:commandcode-pricing 2>&1 | tee commandcode-pricing-report.md
+      - name: Publish pricing report
+        if: always()
+        run: |
+          if [ -f commandcode-pricing-report.md ]; then cat commandcode-pricing-report.md >> "$GITHUB_STEP_SUMMARY"; fi

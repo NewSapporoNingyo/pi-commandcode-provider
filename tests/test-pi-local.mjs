@@ -6,7 +6,15 @@
 
 import assert from "node:assert/strict"
 import { spawn, spawnSync } from "node:child_process"
-import { accessSync, constants, mkdtempSync, rmSync, mkdirSync, writeFileSync } from "node:fs"
+import {
+  accessSync,
+  constants,
+  mkdtempSync,
+  rmSync,
+  mkdirSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs"
 import { createServer } from "node:http"
 import { tmpdir } from "node:os"
 import { delimiter, dirname, join, resolve } from "node:path"
@@ -19,7 +27,8 @@ const EXT_PATH = resolve(PROJECT_DIR, "index.ts")
 const COMPAT_CALLER_EXT_PATH = resolve(__dirname, "fixtures", "compat-caller-extension.ts")
 const TEST_MODEL = "gpt-5.4"
 const CLAUDE_TEST_MODEL = "claude-sonnet-4-6"
-const RESPONSES_TEST_MODEL = "gpt-5.6-sol"
+const RESPONSES_TEST_MODEL = "deepseek/deepseek-v4.1-flash-fast"
+const GLM53_TEST_MODEL = "zai-org/GLM-5.3"
 
 function findPiBinary() {
   if (process.env.PI_BIN) return process.env.PI_BIN
@@ -59,21 +68,46 @@ if (piCheck.error) {
   process.exit(0)
 }
 
+let generateRequestCount = 0
 let requestCount = 0
 let modelListRequestCount = 0
 let lastRequestBody
 let lastRequestPath
 let lastRequestHeaders = {}
 // When true the Provider API answers 403 upgrade_required, as it does for
-// plans without Provider API access, so requests fall back to /alpha/generate.
+// plans without Provider API access, which must never retry /alpha/generate.
 let providerUpgradeRequired = false
 let overflowMode = false
 let overflowRequestCount = 0
 let modelsDelayMs = 0
 let includeRefreshedModel = false
 let includeResponsesModel = false
+let includeRegistrationCostModels = false
+const REGISTRATION_COST_MODELS = [
+  TEST_MODEL,
+  "deepseek/deepseek-v4.1-flash",
+  "Qwen/Qwen3.7-Flash",
+  "cc-unknown-price-model",
+]
+// When set, the Responses mock holds the reasoning item open until the test
+// resolves this promise, proving deltas arrive before the item completes.
+let responsesReasoningGate
+let malformedResponsesReasoning = false
 
 function modelCatalog() {
+  if (includeRegistrationCostModels) {
+    return {
+      object: "list",
+      data: REGISTRATION_COST_MODELS.map((id) => ({
+        id,
+        name: id,
+        object: "model",
+        owned_by: "command-code",
+        context_length: 1_000_000,
+        supported_endpoints: ["/chat/completions"],
+      })),
+    }
+  }
   const data = [
     {
       id: TEST_MODEL,
@@ -103,18 +137,20 @@ function modelCatalog() {
       supported_endpoints: ["/chat/completions"],
     },
   ]
-  // The Responses mock model is only served to the Responses routing test:
+  // The Responses mock models are served only to the Responses tests:
   // the RPC lifecycle test below asserts exact catalog counts (3, then 4).
   if (includeResponsesModel) {
-    data.push({
-      id: RESPONSES_TEST_MODEL,
-      object: "model",
-      created: 1779824324,
-      owned_by: "command-code",
-      name: "GPT 5.6 Sol",
-      context_length: 1_000_000,
-      supported_endpoints: ["/chat/completions", "/responses"],
-    })
+    for (const id of [RESPONSES_TEST_MODEL, GLM53_TEST_MODEL]) {
+      data.push({
+        id,
+        object: "model",
+        created: 1779824324,
+        owned_by: "command-code",
+        name: id,
+        context_length: 1_000_000,
+        supported_endpoints: ["/chat/completions", "/responses"],
+      })
+    }
   }
   if (includeRefreshedModel) {
     data.push({
@@ -130,7 +166,7 @@ function modelCatalog() {
 }
 
 /** Minimal OpenAI Responses stream: one assistant text message, then a terminal event. */
-function writeResponsesStream(res, text) {
+async function writeResponsesStream(res, text) {
   const item = {
     type: "message",
     id: "msg_mock",
@@ -138,14 +174,65 @@ function writeResponsesStream(res, text) {
     status: "completed",
     content: [{ type: "output_text", text, annotations: [] }],
   }
-  const send = (event) => res.write(`data: ${JSON.stringify(event)}\n\n`)
+  const send = (event, name) =>
+    res.write(`${name ? `event: ${name}\n` : ""}data: ${JSON.stringify(event)}\n\n`)
   send({
     type: "response.created",
     response: { id: "resp_mock", object: "response", status: "in_progress", output: [] },
   })
+  if (malformedResponsesReasoning) {
+    send({
+      type: "response.reasoning.delta",
+      output_index: -1,
+      delta: "synthetic-private-reasoning",
+    })
+  }
+  const reasoningItem = {
+    type: "reasoning",
+    id: "rs_mock",
+    summary: [],
+    content: [{ type: "reasoning_text", text: "We think" }],
+  }
+  const textIndex = responsesReasoningGate ? 1 : 0
+  if (responsesReasoningGate) {
+    send({
+      type: "response.output_item.added",
+      output_index: 0,
+      item: { type: "reasoning", id: "rs_mock", summary: [], content: [] },
+    })
+    send(
+      {
+        type: "response.reasoning.delta",
+        output_index: 0,
+        content_index: 0,
+        item_id: "rs_mock",
+        delta: "We",
+      },
+      "response.reasoning.delta",
+    )
+    send(
+      {
+        type: "response.reasoning.delta",
+        output_index: 0,
+        content_index: 0,
+        item_id: "rs_mock",
+        delta: " think",
+      },
+      "response.reasoning.delta",
+    )
+    await responsesReasoningGate
+    send({
+      type: "response.reasoning.done",
+      output_index: 0,
+      content_index: 0,
+      item_id: "rs_mock",
+      text: "We think",
+    })
+    send({ type: "response.output_item.done", output_index: 0, item: reasoningItem })
+  }
   send({
     type: "response.output_item.added",
-    output_index: 0,
+    output_index: textIndex,
     item: {
       type: "message",
       id: "msg_mock",
@@ -156,26 +243,26 @@ function writeResponsesStream(res, text) {
   })
   send({
     type: "response.output_text.delta",
-    output_index: 0,
+    output_index: textIndex,
     content_index: 0,
     item_id: "msg_mock",
     delta: text,
   })
   send({
     type: "response.output_text.done",
-    output_index: 0,
+    output_index: textIndex,
     content_index: 0,
     item_id: "msg_mock",
     text,
   })
-  send({ type: "response.output_item.done", output_index: 0, item })
+  send({ type: "response.output_item.done", output_index: textIndex, item })
   send({
     type: "response.completed",
     response: {
       id: "resp_mock",
       object: "response",
       status: "completed",
-      output: [item],
+      output: responsesReasoningGate ? [reasoningItem, item] : [item],
       usage: {
         input_tokens: 1,
         output_tokens: 1,
@@ -244,11 +331,9 @@ const server = createServer((req, res) => {
     }
 
     if (isGenerateRequest) {
-      res.writeHead(200, { "Content-Type": "text/plain; charset=utf-8" })
-      res.write(`${JSON.stringify({ type: "text-delta", text: "mock-pi-ok" })}\n`)
-      res.end(
-        `${JSON.stringify({ type: "finish", finishReason: "stop", totalUsage: { inputTokens: 1, outputTokens: 1 } })}\n`,
-      )
+      generateRequestCount += 1
+      res.writeHead(404)
+      res.end("No internal generation endpoint")
       return
     }
 
@@ -266,6 +351,21 @@ const server = createServer((req, res) => {
       return
     }
 
+    if (isResponsesRequest && lastRequestBody?.model === GLM53_TEST_MODEL) {
+      const input = lastRequestBody.input
+      let message
+      if (!Array.isArray(input) || input.some((item) => typeof item?.type !== "string")) {
+        message = "input item is missing type"
+      } else if (lastRequestBody.reasoning?.effort === "none") {
+        message = "unsupported output_config.effort: none"
+      }
+      if (message) {
+        res.writeHead(400, { "Content-Type": "application/json; charset=utf-8" })
+        res.end(JSON.stringify({ error: { message, code: "invalid_request" } }))
+        return
+      }
+    }
+
     res.writeHead(200, {
       "Content-Type": "text/event-stream; charset=utf-8",
       "Transfer-Encoding": "chunked",
@@ -278,7 +378,7 @@ const server = createServer((req, res) => {
           : "overflow-recovered"
       : "mock-pi-ok"
     if (isResponsesRequest) {
-      writeResponsesStream(res, text)
+      writeResponsesStream(res, text).catch((error) => res.destroy(error))
       return
     }
     if (isAnthropicRequest) {
@@ -322,9 +422,17 @@ const apiBase = `http://127.0.0.1:${port}`
 const tempHome = mkdtempSync(join(tmpdir(), "pi-cc-home-"))
 const agentDir = join(tempHome, "custom-pi-agent")
 const modelsConfigPath = join(tempHome, "mock-models.ini")
+const mockModelIds = new Set([
+  ...REGISTRATION_COST_MODELS,
+  CLAUDE_TEST_MODEL,
+  RESPONSES_TEST_MODEL,
+  GLM53_TEST_MODEL,
+  "cc-second-model",
+  "cc-refreshed-model",
+])
 writeFileSync(
   modelsConfigPath,
-  `[models]\n${[TEST_MODEL, CLAUDE_TEST_MODEL, RESPONSES_TEST_MODEL, "cc-second-model", "cc-refreshed-model"].map((id) => `${id} = true`).join("\n")}\n`,
+  `[models]\n${[...mockModelIds].map((id) => `${id} = true`).join("\n")}\n`,
 )
 mkdirSync(agentDir, { recursive: true })
 writeFileSync(
@@ -355,14 +463,18 @@ function runPi(args, timeoutOrOptions = 30_000) {
   }
   return new Promise((resolve) => {
     const child = spawn(PI_BIN, args, {
-      cwd: PROJECT_DIR,
+      cwd: options.cwd ?? PROJECT_DIR,
       env: childEnv,
       stdio: ["ignore", "pipe", "pipe"],
     })
+    const waitForClose = rpcChildCloseWaiter(child)
     let stdout = ""
     let stderr = ""
-    const timer = setTimeout(() => {
+    let timedOut = false
+    const timer = setTimeout(async () => {
+      timedOut = true
       child.kill()
+      await waitForClose()
       resolve({
         code: -1,
         stdout,
@@ -377,9 +489,22 @@ function runPi(args, timeoutOrOptions = 30_000) {
     })
     child.on("close", (code) => {
       clearTimeout(timer)
-      resolve({ code, stdout, stderr })
+      if (!timedOut) resolve({ code, stdout, stderr })
     })
   })
+}
+
+/** Observe close before shutdown so cleanup never races session-file writes. */
+function rpcChildCloseWaiter(child) {
+  const closed = new Promise((resolve) => child.once("close", resolve))
+  return async () => {
+    const timer = setTimeout(() => child.kill("SIGKILL"), 5_000)
+    try {
+      await closed
+    } finally {
+      clearTimeout(timer)
+    }
+  }
 }
 
 async function runRpcQuery(
@@ -387,6 +512,7 @@ async function runRpcQuery(
   promptMessage = "say mock token",
   extraArgs = [],
   promptFields = {},
+  options = {},
 ) {
   const child = spawn(
     PI_BIN,
@@ -399,7 +525,7 @@ async function runRpcQuery(
       "--provider",
       "commandcode",
       "--model",
-      TEST_MODEL,
+      options.model ?? TEST_MODEL,
       ...extraArgs,
     ],
     {
@@ -409,6 +535,7 @@ async function runRpcQuery(
     },
   )
 
+  const waitForClose = rpcChildCloseWaiter(child)
   let stdout = ""
   let stderr = ""
   let buffer = ""
@@ -455,6 +582,7 @@ async function runRpcQuery(
         try {
           const event = JSON.parse(trimmed)
           events.push(event)
+          options.onEvent?.(event)
           if (event.type === "response" && event.id === "prompt-1" && event.success === true) {
             sawPromptAccepted = true
           }
@@ -482,6 +610,7 @@ async function runRpcQuery(
   })
 
   const ok = await done
+  await waitForClose()
   return {
     ok,
     stdout,
@@ -514,6 +643,7 @@ async function runRpcExtensionCommands(timeoutMs = 30_000) {
     },
   )
 
+  const waitForClose = rpcChildCloseWaiter(child)
   let buffer = ""
   let stderr = ""
   const events = []
@@ -586,12 +716,36 @@ async function runRpcExtensionCommands(timeoutMs = 30_000) {
           event.type === "extension_ui_request" &&
           event.method === "notify" &&
           typeof event.message === "string" &&
-          event.message.includes("model count: 3"),
+          event.message.includes("model count:"),
         fromIndex,
       )
-      if (/source: live[\s\S]*refresh: idle/.test(statusBefore.message)) break
+      if (/source: live[\s\S]*model count: 3\n[\s\S]*refresh: idle/.test(statusBefore.message))
+        break
       await new Promise((resolve) => setTimeout(resolve, 100))
     }
+
+    const promptAndPath = async (id) => {
+      const fromIndex = events.length
+      send({ id, type: "prompt", message: "say mock token" })
+      await waitFor(
+        (event) => event.type === "response" && event.id === id && event.success,
+        fromIndex,
+      )
+      await waitFor((event) => event.type === "agent_end", fromIndex)
+      return lastRequestPath
+    }
+    providerUpgradeRequired = true
+    const beforeDeniedRequests = requestCount
+    const beforeDeniedEvents = events.length
+    assert.equal(await promptAndPath("go-probe"), "/provider/v1/chat/completions")
+    assert.equal(requestCount, beforeDeniedRequests + 1)
+    assert.equal(generateRequestCount, 0)
+    const deniedMessage = events
+      .slice(beforeDeniedEvents)
+      .find((event) => event.type === "message_end" && event.message?.role === "assistant")
+    assert.match(deniedMessage?.message?.errorMessage ?? "", /Provider API access is required/)
+    providerUpgradeRequired = false
+    assert.equal(await promptAndPath("entitled-retry"), "/provider/v1/chat/completions")
 
     includeRefreshedModel = true
     send({ id: "refresh", type: "prompt", message: "/commandcode-refresh" })
@@ -616,6 +770,69 @@ async function runRpcExtensionCommands(timeoutMs = 30_000) {
         event.message.includes("model count: 4"),
     )
 
+    assert.match(statusAfter.message, /transport: unknown/)
+    assert.equal(await promptAndPath("upgraded-probe"), "/provider/v1/chat/completions")
+
+    // Exercise the actual index.ts warning slot through one persistent host.
+    includeResponsesModel = true
+    let fromIndex = events.length
+    send({ id: "warning-catalog", type: "prompt", message: "/commandcode-refresh" })
+    await waitFor(
+      (event) =>
+        event.type === "extension_ui_request" &&
+        event.method === "notify" &&
+        /6 models from live/.test(event.message ?? ""),
+      fromIndex,
+    )
+    const selectModel = async (model) => {
+      const id = `select-${events.length}`
+      send({ id, type: "set_model", provider: "commandcode", modelId: model })
+      await waitFor((event) => event.type === "response" && event.id === id && event.success)
+    }
+    const prompt = async () => {
+      const start = events.length
+      send({ id: `prompt-${start}`, type: "prompt", message: "say mock token" })
+      await waitFor((event) => event.type === "agent_end", start)
+    }
+    const status = async () => {
+      const start = events.length
+      send({ id: `status-${start}`, type: "prompt", message: "/commandcode-status" })
+      return (
+        await waitFor(
+          (event) =>
+            event.type === "extension_ui_request" &&
+            event.method === "notify" &&
+            /model count: 6/.test(event.message ?? ""),
+          start,
+        )
+      ).message
+    }
+    await selectModel(RESPONSES_TEST_MODEL)
+    malformedResponsesReasoning = true
+    await prompt()
+    assert.match(await status(), /stream warning:/)
+    assert.doesNotMatch(await status(), /synthetic-private-reasoning/)
+    malformedResponsesReasoning = false
+    await selectModel(TEST_MODEL)
+    await prompt()
+    assert.match(await status(), /stream warning:/, "Completions does not reset the Responses slot")
+    await selectModel(RESPONSES_TEST_MODEL)
+    await prompt()
+    assert.doesNotMatch(await status(), /stream warning:/, "next Responses request resets the slot")
+
+    send({ id: "safe-diagnostics", type: "prompt", message: "/commandcode-diagnostics" })
+    const report = await waitFor(
+      (event) => event.type === "extension_ui_request" && event.message?.startsWith("plugin:"),
+    )
+    assert.match(report.message, /host: pi/)
+    assert.match(report.message, /catalog CLI:/)
+    assert.match(report.message, /route: provider\/openai-responses/)
+    assert.match(report.message, /"endpoint":"\/provider\/v1\/responses"/)
+    assert.match(report.message, /"status":200/)
+    assert.match(report.message, /"attempts":[1-9]\d*/)
+    assert.match(report.message, /"outcome":"done"/)
+    assert.doesNotMatch(report.message, /cache path:|https?:|file:|mock-key|Bearer/)
+    assert.ok(commandNames.includes("commandcode-diagnostics"))
     return {
       commandNames,
       statusBefore: statusBefore.message,
@@ -624,7 +841,96 @@ async function runRpcExtensionCommands(timeoutMs = 30_000) {
       stderr,
     }
   } finally {
+    providerUpgradeRequired = false
+    malformedResponsesReasoning = false
+    includeResponsesModel = false
     child.kill()
+    await waitForClose()
+  }
+}
+
+async function runRpcZdrCommand(timeoutMs = 30_000) {
+  const child = spawn(
+    PI_BIN,
+    [
+      "--no-extensions",
+      "--mode",
+      "rpc",
+      "-e",
+      EXT_PATH,
+      "--provider",
+      "commandcode",
+      "--model",
+      TEST_MODEL,
+    ],
+    {
+      cwd: PROJECT_DIR,
+      env: { ...env, CMD_ZDR: undefined, COMMANDCODE_ZDR: undefined },
+      stdio: ["pipe", "pipe", "pipe"],
+    },
+  )
+  const waitForClose = rpcChildCloseWaiter(child)
+  let buffer = ""
+  let stderr = ""
+  const events = []
+  child.stdout.on("data", (chunk) => {
+    buffer += chunk.toString("utf-8")
+    const lines = buffer.split("\n")
+    buffer = lines.pop() ?? ""
+    for (const line of lines) {
+      try {
+        events.push(JSON.parse(line))
+      } catch {
+        // Ignore non-JSON output.
+      }
+    }
+  })
+  child.stderr.on("data", (chunk) => {
+    stderr += chunk.toString("utf-8")
+  })
+  const waitFor = async (predicate, fromIndex = 0) => {
+    const deadline = Date.now() + timeoutMs
+    while (Date.now() < deadline) {
+      const found = events.slice(fromIndex).find(predicate)
+      if (found) return found
+      await new Promise((resolve) => setTimeout(resolve, 25))
+    }
+    throw new Error(`RPC event timeout. stderr: ${stderr.slice(-500)}`)
+  }
+  const send = (value) => child.stdin.write(`${JSON.stringify(value)}\n`)
+  const prompt = async (message, until) => {
+    const start = events.length
+    send({ id: `p-${start}`, type: "prompt", message })
+    await waitFor((event) => event.type === "response" && event.id === `p-${start}`, start)
+    return waitFor(until, start)
+  }
+  // Asserts on the next outgoing HTTP request, not only on the notification.
+  const nextRequestHeader = async () => {
+    lastRequestHeaders = {}
+    await prompt("say mock token", (event) => event.type === "agent_end")
+    return lastRequestHeaders["x-cmd-zdr"]
+  }
+  const command = async (name) =>
+    (
+      await prompt(
+        name,
+        (event) =>
+          event.type === "extension_ui_request" &&
+          event.method === "notify" &&
+          /zero data retention/.test(event.message ?? ""),
+      )
+    ).message
+  try {
+    // Wait for the cached catalog so the command can re-register.
+    await prompt("/commandcode-status", (event) => /model count: 3/.test(event.message ?? ""))
+    assert.equal(await nextRequestHeader(), undefined)
+    assert.match(await command("/commandcode-zdr on"), /on \(settings\.json/)
+    assert.equal(await nextRequestHeader(), "1")
+    assert.match(await command("/commandcode-zdr off"), /off/)
+    assert.equal(await nextRequestHeader(), undefined)
+  } finally {
+    child.kill()
+    await waitForClose()
   }
 }
 
@@ -651,6 +957,7 @@ async function runRpcCompatCall(timeoutMs = 30_000) {
     },
   )
 
+  const waitForClose = rpcChildCloseWaiter(child)
   let buffer = ""
   let stderr = ""
 
@@ -694,6 +1001,7 @@ async function runRpcCompatCall(timeoutMs = 30_000) {
     return { message: await notification, stderr }
   } finally {
     child.kill()
+    await waitForClose()
   }
 }
 
@@ -718,6 +1026,7 @@ async function runRpcOverflowRecovery(timeoutMs = 60_000) {
     },
   )
 
+  const waitForClose = rpcChildCloseWaiter(child)
   let buffer = ""
   let stderr = ""
   const events = []
@@ -774,6 +1083,7 @@ async function runRpcOverflowRecovery(timeoutMs = 60_000) {
   })
 
   const outcome = await result
+  await waitForClose()
   return {
     ...outcome,
     requests: overflowRequestCount,
@@ -792,6 +1102,104 @@ async function runRpcOverflowRecovery(timeoutMs = 60_000) {
 }
 
 try {
+  console.log("[pi-local] registration copies catalog costs without applying peak pricing")
+  // Load the actual entrypoint through Pi's loader, but capture its raw
+  // registerProvider arguments before host normalization can copy metadata.
+  // Everything runs in this harness's isolated HOME against its local mock.
+  const registrationExtension = join(tempHome, "registration-costs.ts")
+  writeFileSync(
+    registrationExtension,
+    `import assert from "node:assert/strict"
+import commandCode from ${JSON.stringify(EXT_PATH)}
+import { MODEL_COSTS, ZERO_MODEL_COST } from ${JSON.stringify(resolve(PROJECT_DIR, "src/pricing.ts"))}
+import { commandCodeCostRatesAt, isDeepSeekV4Peak } from ${JSON.stringify(resolve(PROJECT_DIR, "src/cost.ts"))}
+
+export default async function (pi) {
+  const atMs = Number(process.env.COMMANDCODE_TEST_REGISTRATION_TIME)
+  const peakModel = "deepseek/deepseek-v4.1-flash"
+  const peak = isDeepSeekV4Peak(atMs)
+  const peakRates = MODEL_COSTS[peakModel]
+  assert.ok(peakRates.input > 0)
+  assert.equal(commandCodeCostRatesAt(peakModel, peakRates, atMs).input,
+    peakRates.input * (peak ? 2 : 1))
+  assert.ok(MODEL_COSTS["Qwen/Qwen3.7-Flash"].tiers.length > 0)
+  assert.equal(MODEL_COSTS["cc-unknown-price-model"], undefined)
+
+  const registrations = []
+  const captureApi = new Proxy(pi, {
+    get(target, key) {
+      if (key === "registerProvider") {
+        return (name, config) => registrations.push({ name, config })
+      }
+      return Reflect.get(target, key)
+    },
+  })
+  const originalNow = Date.now
+  Date.now = () => atMs
+  try {
+    await commandCode(captureApi)
+    assert.equal(registrations.length, 1)
+    assert.equal(registrations[0].name, "commandcode")
+    const models = registrations[0].config.models
+    assert.deepEqual(models.map((model) => model.id).sort(),
+      ${JSON.stringify(REGISTRATION_COST_MODELS)}.sort())
+    for (const model of models) {
+      const catalog = MODEL_COSTS[model.id] ?? ZERO_MODEL_COST
+      const before = structuredClone(catalog)
+      // In particular, DeepSeek must retain base rates even at peak hours.
+      assert.deepEqual({ ...model.cost, tiers: model.cost.tiers },
+        { ...catalog, tiers: catalog.tiers }, model.id)
+      assert.notEqual(model.cost, catalog, model.id + " cost alias")
+      if (catalog.tiers) {
+        assert.notEqual(model.cost.tiers, catalog.tiers, model.id + " tiers alias")
+        for (let i = 0; i < catalog.tiers.length; i++) {
+          assert.notEqual(model.cost.tiers[i], catalog.tiers[i], model.id + " tier alias")
+          model.cost.tiers[i].input = 999
+        }
+        model.cost.tiers.push({ ...catalog.tiers[0], inputTokensAbove: 9999999 })
+      }
+      model.cost.input = 999
+      assert.deepEqual(catalog, before, model.id + " catalog mutated by host")
+    }
+    console.log("[registration-costs] PASS " + (peak ? "peak" : "off-peak"))
+  } finally {
+    Date.now = originalNow
+  }
+}
+`,
+  )
+  includeRegistrationCostModels = true
+  try {
+    for (const [label, timestamp] of [
+      ["off-peak", "2026-09-28T05:00:00Z"],
+      ["peak", "2026-09-28T06:00:00Z"],
+    ]) {
+      modelListRequestCount = 0
+      requestCount = 0
+      const registration = await runPi(
+        ["--no-extensions", "-e", registrationExtension, "--list-models", "commandcode"],
+        {
+          timeoutMs: 20_000,
+          env: {
+            COMMANDCODE_TEST_REGISTRATION_TIME: String(Date.parse(timestamp)),
+            COMMANDCODE_MODELS_CACHE: join(agentDir, `registration-${label}.json`),
+          },
+        },
+      )
+      assert.equal(registration.code, 0, registration.stderr)
+      assert.doesNotMatch(registration.stderr, /Failed to load extension/)
+      assert.ok(
+        registration.stdout.includes(`[registration-costs] PASS ${label}`),
+        registration.stdout + registration.stderr,
+      )
+      assert.equal(modelListRequestCount, 1)
+      assert.equal(requestCount, 0, "registration must not perform inference")
+      console.log(`[pi-local] registration costs ${label} PASS`)
+    }
+  } finally {
+    includeRegistrationCostModels = false
+  }
+
   console.log("[pi-local] first offline start without a cache")
   const onlineModelsUrl = env.COMMANDCODE_MODELS_URL
   env.COMMANDCODE_MODELS_URL = "http://127.0.0.1:1/provider/v1/models"
@@ -831,6 +1239,7 @@ try {
   assert.doesNotThrow(() => accessSync(modelsCachePath, constants.R_OK))
 
   console.log("[pi-local] list models through real extension")
+  rmSync(modelsCachePath, { force: true })
   modelListRequestCount = 0
   const list = await runPi(["--no-extensions", "-e", EXT_PATH, "--list-models"], 20_000)
   assert.equal(list.code, 0, list.stderr)
@@ -962,13 +1371,95 @@ try {
     "string",
   )
 
-  // pi 0.86+ passes providers a TranscriptContext whose system prompt and tools
-  // live in system messages. The generate transport builds its own request, so
-  // it must still declare them or models write tool calls as plain text.
-  console.log("[pi-local] generate fallback sends pi's system prompt and tools")
+  const settingsFilePath = join(agentDir, "settings.json")
+  const baseSettings = JSON.parse(readFileSync(settingsFilePath, "utf-8"))
+  const zdrArgs = [
+    "--no-extensions",
+    "-e",
+    EXT_PATH,
+    "-p",
+    "say mock token",
+    "--provider",
+    "commandcode",
+    "--model",
+    TEST_MODEL,
+  ]
+  let zdrProject
+  try {
+    console.log("[pi-local] zero data retention opted in from settings.json")
+    writeFileSync(
+      settingsFilePath,
+      JSON.stringify({ ...baseSettings, commandcode: { enableZDR: true } }),
+    )
+    requestCount = 0
+    lastRequestHeaders = {}
+    const settingsZdr = await runPi(zdrArgs, {
+      timeoutMs: 30_000,
+      env: { CMD_ZDR: undefined, COMMANDCODE_ZDR: undefined },
+    })
+    assert.equal(settingsZdr.code, 0, settingsZdr.stderr)
+    assert.match(settingsZdr.stdout, /mock-pi-ok/)
+    assert.equal(lastRequestHeaders["x-cmd-zdr"], "1")
+
+    console.log("[pi-local] zero data retention stays off without an opt-in")
+    writeFileSync(
+      settingsFilePath,
+      JSON.stringify({ ...baseSettings, commandcode: { enableZDR: false } }),
+    )
+    requestCount = 0
+    lastRequestHeaders = {}
+    const noZdr = await runPi(zdrArgs, {
+      timeoutMs: 30_000,
+      env: { CMD_ZDR: undefined, COMMANDCODE_ZDR: undefined },
+    })
+    assert.equal(noZdr.code, 0, noZdr.stderr)
+    assert.match(noZdr.stdout, /mock-pi-ok/)
+    assert.equal(lastRequestHeaders["x-cmd-zdr"], undefined)
+
+    console.log(
+      "[pi-local] zero data retention follows the agent settings file over a project override",
+    )
+    zdrProject = mkdtempSync(join(tempHome, "zdr-project-"))
+    mkdirSync(join(zdrProject, ".pi"), { recursive: true })
+    writeFileSync(
+      join(zdrProject, ".pi", "settings.json"),
+      JSON.stringify({ commandcode: { enableZDR: false } }),
+    )
+    writeFileSync(
+      settingsFilePath,
+      JSON.stringify({
+        ...baseSettings,
+        defaultProjectTrust: "always",
+        commandcode: { enableZDR: true },
+      }),
+    )
+    requestCount = 0
+    lastRequestHeaders = {}
+    const projectOverride = await runPi(zdrArgs, {
+      timeoutMs: 30_000,
+      cwd: zdrProject,
+      env: { CMD_ZDR: undefined, COMMANDCODE_ZDR: undefined },
+    })
+    assert.equal(projectOverride.code, 0, projectOverride.stderr)
+    assert.match(projectOverride.stdout, /mock-pi-ok/)
+    assert.equal(
+      lastRequestHeaders["x-cmd-zdr"],
+      "1",
+      "a trusted project settings override must not turn off the persisted opt-in",
+    )
+
+    console.log("[pi-local] /commandcode-zdr changes the next outgoing request")
+    writeFileSync(settingsFilePath, JSON.stringify(baseSettings))
+    await runRpcZdrCommand()
+  } finally {
+    if (zdrProject) rmSync(zdrProject, { recursive: true, force: true })
+    writeFileSync(settingsFilePath, JSON.stringify(baseSettings))
+  }
+
+  console.log("[pi-local] denied Provider API access never retries generate")
   requestCount = 0
   providerUpgradeRequired = true
-  const generatePrint = await runPi(
+  const deniedPrint = await runPi(
     [
       "--no-extensions",
       "-e",
@@ -983,23 +1474,11 @@ try {
     30_000,
   )
   providerUpgradeRequired = false
-  assert.equal(generatePrint.code, 0, generatePrint.stderr)
-  assert.match(generatePrint.stdout, /mock-pi-ok/)
-  assert.equal(requestCount, 2)
-  assert.equal(lastRequestPath, "/alpha/generate")
-  const generateTools = lastRequestBody?.params?.tools
-  assert.ok(
-    Array.isArray(generateTools) && generateTools.some((tool) => tool.name === "read"),
-    `generate request must declare pi's tools, got ${JSON.stringify(generateTools)}`,
-  )
-  assert.ok(
-    typeof lastRequestBody?.params?.system === "string" && lastRequestBody.params.system.length > 0,
-    "generate request must carry pi's system prompt",
-  )
-  assert.ok(
-    (lastRequestBody?.params?.messages ?? []).every((message) => message.role !== "system"),
-    "system messages must not leak into the generate message list",
-  )
+  assert.match(deniedPrint.stdout + deniedPrint.stderr, /Provider API access is required/)
+  assert.doesNotMatch(deniedPrint.stdout, /mock-pi-ok/)
+  assert.equal(requestCount, 1)
+  assert.equal(lastRequestPath, "/provider/v1/chat/completions")
+  assert.equal(generateRequestCount, 0)
 
   // pi resolves `/login` credentials, `--api-key`, and env keys through the
   // provider's registered auth methods. Stored credentials and `--api-key`
@@ -1098,6 +1577,105 @@ try {
   assert.equal(lastRequestBody?.model, RESPONSES_TEST_MODEL)
   assert.equal(lastRequestBody?.stream, true)
   assert.ok(Array.isArray(lastRequestBody?.input), "Responses request should use the input array")
+
+  console.log("[pi-local] GLM-5.3 Responses accepts its first request at max and off")
+  for (const effort of ["max", "off"]) {
+    requestCount = 0
+    const glmPrint = await runPi([
+      "--no-extensions",
+      "-e",
+      EXT_PATH,
+      "--no-session",
+      "--provider",
+      "commandcode",
+      "--model",
+      GLM53_TEST_MODEL,
+      "--thinking",
+      effort,
+      "-p",
+      "say mock token",
+    ])
+    assert.equal(glmPrint.code, 0, glmPrint.stderr)
+    assert.match(glmPrint.stdout, /mock-pi-ok/)
+    assert.equal(requestCount, 1)
+    assert.equal(lastRequestPath, "/provider/v1/responses")
+    assert.equal(lastRequestBody?.model, GLM53_TEST_MODEL)
+    assert.ok(
+      lastRequestBody?.input.some((item) => item.role === "user" && item.type === "message"),
+    )
+    assert.equal(lastRequestBody?.reasoning?.effort, effort === "max" ? "max" : undefined)
+  }
+
+  console.log("[pi-local] Responses reasoning deltas stream before the item completes")
+  requestCount = 0
+  let releaseResponsesReasoningGate
+  responsesReasoningGate = new Promise((resolve) => {
+    releaseResponsesReasoningGate = resolve
+  })
+  const thinkingDeltas = []
+  let sawThinkingEndBeforeGate = false
+  let thinkingEndCount = 0
+  try {
+    const reasoningRpc = await runRpcQuery(
+      30_000,
+      "say mock token",
+      ["--thinking", "high"],
+      {},
+      {
+        model: RESPONSES_TEST_MODEL,
+        onEvent: (event) => {
+          if (event.type !== "message_update") return
+          const assistantEvent = event.assistantMessageEvent
+          if (assistantEvent?.type === "thinking_delta") {
+            thinkingDeltas.push(assistantEvent.delta)
+            if (thinkingDeltas.length === 2) releaseResponsesReasoningGate()
+          } else if (assistantEvent?.type === "thinking_end") {
+            thinkingEndCount += 1
+            if (thinkingDeltas.length < 2) sawThinkingEndBeforeGate = true
+          }
+        },
+      },
+    )
+    assert.equal(
+      reasoningRpc.ok,
+      true,
+      JSON.stringify(
+        {
+          stderr: reasoningRpc.stderr,
+          stdout: reasoningRpc.stdout,
+          events: reasoningRpc.events.slice(-10),
+        },
+        null,
+        2,
+      ),
+    )
+    assert.equal(sawThinkingEndBeforeGate, false)
+    assert.deepEqual(thinkingDeltas, ["We", " think"])
+    assert.equal(thinkingEndCount, 1)
+    const thinkingEnd = reasoningRpc.events.find(
+      (event) =>
+        event.type === "message_update" && event.assistantMessageEvent?.type === "thinking_end",
+    )
+    assert.equal(thinkingEnd?.assistantMessageEvent?.content, "We think")
+    const finalMessage = [...reasoningRpc.events]
+      .reverse()
+      .find((event) => event.type === "message_end" && event.message?.role === "assistant")
+    const thinkingBlock = finalMessage?.message?.content?.find((block) => block.type === "thinking")
+    assert.equal(thinkingBlock?.thinking, "We think")
+    assert.equal(
+      finalMessage?.message?.content?.some(
+        (block) => block.type === "text" && block.text.includes("mock-pi-ok"),
+      ),
+      true,
+    )
+    assert.equal(lastRequestPath, "/provider/v1/responses")
+    assert.equal(requestCount, 1)
+    assert.notEqual(finalMessage?.message?.stopReason, "error")
+  } finally {
+    releaseResponsesReasoningGate()
+    responsesReasoningGate = undefined
+  }
+
   includeResponsesModel = false
 
   console.log("[pi-local] Claude request through Anthropic Messages endpoint")
@@ -1132,7 +1710,11 @@ try {
   const runtimeCommands = await runRpcExtensionCommands()
   assert.ok(runtimeCommands.commandNames.includes("commandcode-refresh"))
   assert.ok(runtimeCommands.commandNames.includes("commandcode-status"))
-  assert.match(runtimeCommands.statusBefore, /source: live/)
+  assert.ok(runtimeCommands.commandNames.includes("commandcode-zdr"))
+  assert.match(
+    runtimeCommands.statusBefore,
+    /source: live[\s\S]*model count: 3\n[\s\S]*refresh: idle/,
+  )
   assert.match(runtimeCommands.refreshNotification, /4 models from live/)
   assert.match(runtimeCommands.statusAfter, /model count: 4/)
   assert.doesNotMatch(
@@ -1202,14 +1784,10 @@ try {
   assert.equal(overflowRpc.sawCompactionRetry, true, JSON.stringify(overflowRpc))
   assert.equal(overflowRpc.stderrHasSecrets, false)
   overflowMode = false
-
-  console.log("[pi-local] PASS")
 } finally {
   await new Promise((resolve) => server.close(resolve))
-  // RPC children can still flush session files while exiting after SIGTERM,
-  // so a single rmSync can hit transient ENOTEMPTY even with maxRetries
-  // (retry behavior on ENOTEMPTY varies across Node versions). Poll with
-  // fresh attempts instead, but keep a persistent cleanup failure fatal.
+  // Children have closed; retain fresh removal attempts as a filesystem
+  // backstop because maxRetries behavior on ENOTEMPTY varies across Node versions.
   let lastCleanupError
   for (let attempt = 0; attempt < 30; attempt += 1) {
     try {
@@ -1223,3 +1801,4 @@ try {
   }
   if (lastCleanupError) throw lastCleanupError
 }
+console.log("[pi-local] PASS")

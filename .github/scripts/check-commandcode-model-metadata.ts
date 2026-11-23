@@ -18,7 +18,6 @@ import {
 const execFileAsync = promisify(execFile)
 const MODELS_REFERENCE_PATH = "dist/bundled/command-code-knowledge/reference/models.md"
 const CLI_BUNDLE_PATH = "dist/cli.mjs"
-const TEXT_ONLY_MARKER = ',__name(isKnownTextOnlyModel,"isKnownTextOnlyModel")'
 const VALID_EFFORTS = new Set(["off", "minimal", "low", "medium", "high", "xhigh", "max"])
 
 function quoteWindowsArgument(argument: string): string {
@@ -135,10 +134,7 @@ export function parseModelsReference(
     if (efforts.length === 0 || efforts.some((effort) => !VALID_EFFORTS.has(effort))) {
       throw new Error(`Unexpected reasoning efforts for ${modelId}: ${effortsColumn}`)
     }
-    // pi exposes "off" separately and the provider omits reasoning_effort for it.
-    // The CLI now lists that switch alongside its selectable reasoning depths.
-    const depths = efforts.filter((effort) => effort !== "off")
-    if (depths.length > 0) reasoningEfforts[modelId] = depths
+    reasoningEfforts[modelId] = efforts
   }
 
   if (catalogRows === 0) throw new Error("No model rows found in Command Code reference")
@@ -151,32 +147,8 @@ export function parseModelsReference(
   }
 }
 
-export function parseKnownTextOnlyModelIds(
-  bundle: string,
-  enabledModelIds?: ReadonlySet<string>,
-): readonly string[] {
-  const markerIndex = bundle.indexOf(TEXT_ONLY_MARKER)
-  if (markerIndex < 0) {
-    throw new Error("Could not find Command Code's isKnownTextOnlyModel catalog")
-  }
-
-  const setStart = bundle.lastIndexOf("new Set([", markerIndex)
-  if (setStart < 0) throw new Error("Could not find the text-only model set")
-
-  const arrayStart = setStart + "new Set(".length
-  const arrayEnd = markerIndex - 1
-  const literal = bundle.slice(arrayStart, arrayEnd)
-  const parsed: unknown = JSON.parse(literal)
-  if (enabledModelIds && Array.isArray(parsed)) {
-    return sorted(new Set(parsed.filter((id) => typeof id === "string" && enabledModelIds.has(id))))
-  }
-  if (!isStringArray(parsed)) throw new Error("Expected the text-only model catalog to be strings")
-
-  return sorted(new Set(parsed))
-}
-
 function modelObject(bundle: string, modelId: string): string {
-  const start = bundle.indexOf(`{id:${JSON.stringify(modelId)},inputModalities:`)
+  const start = bundle.indexOf(`{id:${JSON.stringify(modelId)},`)
   if (start < 0) throw new Error(`Could not find model metadata for ${modelId}`)
 
   let depth = 0
@@ -205,14 +177,30 @@ export function parseBundleModelCapabilities(
   bundle: string,
   modelIds: readonly string[],
 ): {
+  imageModelIds: readonly string[]
   reasoningModelIds: readonly string[]
   maxOutputTokens: Readonly<Record<string, number>>
 } {
+  const imageModelIds: string[] = []
   const reasoningModelIds: string[] = []
   const maxOutputTokens: Record<string, number> = {}
 
   for (const modelId of modelIds) {
     const entry = modelObject(bundle, modelId)
+    const modalitiesLiteral = /\binputModalities:(\[[^\]]*\])/.exec(entry)?.[1]
+    if (!modalitiesLiteral) throw new Error(`Missing input modalities for ${modelId}`)
+    const modalities: unknown = JSON.parse(modalitiesLiteral)
+    if (
+      !isStringArray(modalities) ||
+      !modalities.includes("text") ||
+      modalities.some(
+        (modality) => modality !== "text" && modality !== "image" && modality !== "file",
+      )
+    ) {
+      throw new Error(`Unexpected input modalities for ${modelId}`)
+    }
+    // The host supports text/image inputs; the CLI's file modality is not advertised.
+    if (modalities.includes("image")) imageModelIds.push(modelId)
     if (entry.includes("reasoning:!0") || entry.includes("reasoningEfforts:[")) {
       reasoningModelIds.push(modelId)
     }
@@ -227,6 +215,7 @@ export function parseBundleModelCapabilities(
   }
 
   return {
+    imageModelIds: sorted(imageModelIds),
     reasoningModelIds: sorted(reasoningModelIds),
     maxOutputTokens: Object.fromEntries(
       Object.entries(maxOutputTokens).sort(([left], [right]) => left.localeCompare(right)),
@@ -240,13 +229,10 @@ export function commandCodeModelMetadataFromContents(
   enabledModelIds?: ReadonlySet<string>,
 ): CommandCodeModelMetadata {
   const reference = parseModelsReference(modelsReference, enabledModelIds)
-  if (reference.modelIds.length === 0)
-    return { imageModelIds: [], reasoningModelIds: [], reasoningEfforts: {}, maxOutputTokens: {} }
-  const textOnlyModelIds = new Set(parseKnownTextOnlyModelIds(cliBundle, enabledModelIds))
   const capabilities = parseBundleModelCapabilities(cliBundle, reference.modelIds)
 
   return {
-    imageModelIds: reference.modelIds.filter((modelId) => !textOnlyModelIds.has(modelId)),
+    imageModelIds: capabilities.imageModelIds,
     reasoningModelIds: capabilities.reasoningModelIds,
     reasoningEfforts: reference.reasoningEfforts,
     maxOutputTokens: capabilities.maxOutputTokens,
@@ -431,7 +417,7 @@ export function renderCommandCodeCatalog(
     )
     .join("\n")
 
-  return `export const COMMAND_CODE_CLI_VERSION = ${quoted(packageVersion)}\n\nexport type CommandCodeInputType = "text" | "image"\nexport type CommandCodeReasoningEffort = "minimal" | "low" | "medium" | "high" | "xhigh" | "max"\n\n/**\n * Generated from command-code@${packageVersion} by \`npm run sync:commandcode-catalog\`.\n * Only enabled models are refreshed; disabled or missing entries retain their metadata.\n * Do not edit manually.\n */\nexport const MODEL_INPUT_MODALITIES: Readonly<Record<string, readonly CommandCodeInputType[]>> = {\n${imageEntries}\n}\n\nexport const MODEL_REASONING: Readonly<Record<string, true>> = {\n${reasoningEntries}\n}\n\nexport const MODEL_EFFORTS: Readonly<Record<string, readonly CommandCodeReasoningEffort[]>> = {\n${effortEntries}\n}\n\nexport const MODEL_MAX_OUTPUT_TOKENS: Readonly<Record<string, number>> = {\n${maxOutputEntries}\n}\n`
+  return `export const COMMAND_CODE_CLI_VERSION = ${quoted(packageVersion)}\n\nexport type CommandCodeInputType = "text" | "image"\nexport type CommandCodeReasoningEffort = "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max"\n\n/**\n * Generated from command-code@${packageVersion} by \`npm run sync:commandcode-catalog\`.\n * Only enabled models are refreshed; disabled or missing entries retain their metadata.\n * Do not edit manually.\n */\nexport const MODEL_INPUT_MODALITIES: Readonly<Record<string, readonly CommandCodeInputType[]>> = {\n${imageEntries}\n}\n\nexport const MODEL_REASONING: Readonly<Record<string, true>> = {\n${reasoningEntries}\n}\n\nexport const MODEL_EFFORTS: Readonly<Record<string, readonly CommandCodeReasoningEffort[]>> = {\n${effortEntries}\n}\n\nexport const MODEL_MAX_OUTPUT_TOKENS: Readonly<Record<string, number>> = {\n${maxOutputEntries}\n}\n`
 }
 
 function updateDocumentedCatalogVersion(
@@ -576,7 +562,8 @@ async function resolvePackageSpec(
       encoding: "utf-8",
     },
   )
-  return `command-code@${parsePackageVersion(JSON.parse(stdout) as unknown)}`
+  const version: unknown = JSON.parse(stdout)
+  return `command-code@${parsePackageVersion(version)}`
 }
 
 async function inspectPackedPackage(
@@ -608,7 +595,8 @@ async function inspectPackedPackage(
         maxBuffer: 10 * 1024 * 1024,
       },
     )
-    const packed = parsePackedPackage(JSON.parse(stdout) as unknown)
+    const packResult: unknown = JSON.parse(stdout)
+    const packed = parsePackedPackage(packResult)
     await execFileAsync("tar", ["-xzf", packed.filename], { cwd: directory })
 
     const packageDirectory = join(directory, "package")

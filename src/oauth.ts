@@ -20,13 +20,15 @@ const STUDIO_BASE_URL = "https://commandcode.ai"
 const TEN_YEARS_MS = 10 * 365 * 24 * 60 * 60 * 1000 // API keys don't expire
 const DEFAULT_AUTH_TIMEOUT_MS = 120_000
 const DEFAULT_API_BASE = "https://api.commandcode.ai"
+const DEFAULT_PROVIDER_API_BASE = `${DEFAULT_API_BASE}/provider/v1`
+export const VALIDATE_API_KEY_TIMEOUT_MS = 15_000
 
 export interface OAuthLoginCallbacks {
   onAuth(params: { url: string }): void
   onPrompt(params: { message: string }): Promise<string>
 }
 
-export interface OAuthCredentials {
+export type OAuthCredentials = {
   refresh: string
   access: string
   expires: number
@@ -96,25 +98,93 @@ export function sanitizeApiKey(input: string): string {
     .trim()
 }
 
+/**
+ * Base of the alpha endpoints used for key validation. Mirrors index.ts: the
+ * configured `COMMANDCODE_API_BASE` is the Provider API base, and the alpha
+ * endpoints live next to it without the `/provider/v1` suffix.
+ */
+export function validationApiBase(env: NodeJS.ProcessEnv = process.env): string {
+  const providerApiBase = env.COMMANDCODE_API_BASE ?? DEFAULT_PROVIDER_API_BASE
+  return providerApiBase.replace(/\/provider\/v1\/?$/, "")
+}
+
+/** Thrown when `whoami` answers `401`: Command Code does not accept the key. */
+export class InvalidApiKeyError extends Error {
+  constructor() {
+    super("Invalid Command Code API key")
+    this.name = "InvalidApiKeyError"
+  }
+}
+
+export type ValidateApiKeyOptions = {
+  fetchImpl?: typeof fetch
+  apiBase?: string
+  timeoutMs?: number
+  /** Caller cancellation, e.g. the host's refresh signal. */
+  signal?: AbortSignal
+}
+
 export async function validateApiKey(
   apiKey: string,
-  options: { fetchImpl?: typeof fetch; apiBase?: string } = {},
+  options: ValidateApiKeyOptions = {},
 ): Promise<void> {
+  const timeoutMs = options.timeoutMs ?? VALIDATE_API_KEY_TIMEOUT_MS
+  // AbortSignal is cooperative: a custom fetch may ignore it, so the deadline
+  // and caller cancellation also race the request. /login must never hang on
+  // a stalled whoami.
+  const controller = new AbortController()
+  let rejectDeadline: ((error: Error) => void) | undefined
+  const deadline = new Promise<never>((_resolve, reject) => {
+    rejectDeadline = reject
+  })
+  const stop = (error: Error) => {
+    controller.abort(error)
+    rejectDeadline?.(error)
+  }
+  const timer = setTimeout(
+    () =>
+      stop(
+        new Error(
+          `Could not validate the Command Code API key: request timed out after ${timeoutMs}ms`,
+        ),
+      ),
+    timeoutMs,
+  )
+  const onAbort = () => {
+    const reason = options.signal?.reason
+    stop(
+      reason instanceof Error
+        ? reason
+        : new Error("Could not validate the Command Code API key: request was aborted"),
+    )
+  }
+  if (options.signal?.aborted) onAbort()
+  else options.signal?.addEventListener("abort", onAbort, { once: true })
+
   let response: Response
   try {
-    response = await (options.fetchImpl ?? fetch)(
-      `${options.apiBase ?? DEFAULT_API_BASE}/alpha/whoami`,
-      {
+    // `deadline` goes first so an already-aborted signal wins over a fetch
+    // that settles immediately.
+    response = await Promise.race([
+      deadline,
+      (options.fetchImpl ?? fetch)(`${options.apiBase ?? validationApiBase()}/alpha/whoami`, {
         headers: { Authorization: `Bearer ${apiKey}` },
-      },
-    )
+        signal: controller.signal,
+      }),
+    ])
   } catch (error) {
+    if (controller.signal.aborted && controller.signal.reason instanceof Error) {
+      throw controller.signal.reason
+    }
     throw new Error(
       `Could not validate the Command Code API key: ${error instanceof Error ? error.message : String(error)}`,
     )
+  } finally {
+    clearTimeout(timer)
+    options.signal?.removeEventListener("abort", onAbort)
   }
 
-  if (response.status === 401) throw new Error("Invalid Command Code API key")
+  if (response.status === 401) throw new InvalidApiKeyError()
   if (!response.ok) {
     throw new Error(`Could not validate the Command Code API key (${response.status})`)
   }
@@ -214,10 +284,31 @@ export async function login(callbacks: OAuthLoginCallbacks): Promise<OAuthCreden
 }
 
 /**
- * Command Code API keys don't expire, so "refresh" is a no-op.
- * Returns the same credentials with an updated far-future expiry.
+ * Command Code API keys don't expire, so a successful refresh returns the
+ * same key with a new expiry date far in the future. pi refreshes on expiry,
+ * and Oh My Pi also forces a refresh after the Provider API answers `401`.
+ * Refresh therefore checks the key against `whoami` first, so that a revoked
+ * or rotated key fails the refresh instead of coming back with a new expiry.
+ * The error message contains `401` and `invalid_token`, which Oh My Pi matches
+ * to sign out the stored credential. Network errors, 5xx responses and
+ * cancellation through the host's `signal` are rethrown unchanged and do not
+ * contain either. `options` exists for tests; hosts pass only the signal.
  */
-export async function refreshToken(credentials: OAuthCredentials): Promise<OAuthCredentials> {
+export async function refreshToken(
+  credentials: OAuthCredentials,
+  signal?: AbortSignal,
+  options: Omit<ValidateApiKeyOptions, "signal"> = {},
+): Promise<OAuthCredentials> {
+  try {
+    await validateApiKey(credentials.refresh, { ...options, signal })
+  } catch (error) {
+    if (error instanceof InvalidApiKeyError) {
+      throw new Error(
+        "Command Code rejected the stored API key (401 invalid_token); run /login again",
+      )
+    }
+    throw error
+  }
   return credentialsFromApiKey(credentials.refresh)
 }
 

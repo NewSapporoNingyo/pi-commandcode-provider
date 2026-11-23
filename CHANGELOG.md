@@ -2,10 +2,184 @@
 
 ## Unreleased
 
-- Add `commandcode-models.ini` for exact model-ID switches, with `COMMANDCODE_MODELS_CONFIG` for a separate configuration path. The initial 2026-10-06 GOAT selection enables 17 models with at least $40 monthly credits or free usage, including Kimi K3's promotion through October 7; all other listed and future unlisted models are disabled.
-- Apply the selection to live discovery, cache startup, offline fallback and `/commandcode-refresh`. Warn when enabled models disappear from a valid online catalog, remove them from the picker, and restore them if they return. Configuration errors retain the last valid selection, or start with no models when none has loaded. Status includes configuration and unavailable-model diagnostics.
-- Limit capability metadata checks and synchronization to enabled models. Ignore disabled entries and CLI version-only changes, retain metadata for enabled models missing from the CLI catalog, and preserve the INI during synchronization.
-- Add display pricing and weekday peak rates for DeepSeek V4.1 Flash Fast and explicit free pricing for Ling 3.1 Flash. Development launchers now start with the enabled GPT-5.6 Sol model.
+- Configure model selection in the fork with `commandcode-models.ini`. The default selection enables 19 models and supports a separate INI through `COMMANDCODE_MODELS_CONFIG`.
+- Apply the selection to live discovery, cache startup, offline fallback and `/commandcode-refresh`. Keep the last valid selection after an invalid edit and report enabled models missing from the live catalog.
+- Limit capability metadata checks and synchronization to enabled models. Retain metadata for disabled models and models missing from the CLI catalog. A CLI version change alone is informational.
+
+## 0.8.7 - 2026-11-20
+
+- On Pi, use `/commandcode-zdr on` or `/commandcode-zdr off` to change the zero-data-retention opt-in for the next request and persist it in the agent directory's `settings.json`. Project settings cannot override this global setting. `/commandcode-zdr` shows the effective state, which is also included in status and diagnostics; the quota command uses the current opt-in. `CMD_ZDR=1` and its legacy alias `COMMANDCODE_ZDR=1` still take precedence and remain the only opt-in on Oh My Pi. ZDR stays off by default. ([#227](https://github.com/patlux/pi-commandcode-provider/pull/227))
+- Refresh the capability snapshot to `command-code@1.91.1` ([#228](https://github.com/patlux/pi-commandcode-provider/pull/228)) and verify pricing for all 105 advertised models. Add reviewed display pricing for `gpt-6.2-astra` and `gpt-6.2-sol` (including their 272K input tiers), `google/gemini-4-neon`, and `tencent/hy4`. Existing prices and routing defaults are unchanged.
+
+### Contributors
+
+- @Trex-Hub — implemented persistent ZDR controls and added host and settings regression coverage ([#227](https://github.com/patlux/pi-commandcode-provider/pull/227)).
+- @pierreraby — reviewed ZDR on both hosts, verified the new model prices, and prepared this release ([#227](https://github.com/patlux/pi-commandcode-provider/pull/227), [#228](https://github.com/patlux/pi-commandcode-provider/pull/228)).
+
+## 0.8.6 - 2026-11-17
+
+- Show the `zai-org/GLM-5.3` thinking that the Provider API returns only as plaintext `encrypted_content` on the completed reasoning item. The model streams no reasoning delta, and the host keeps that field solely as a replay signature, so the chain of thought arrived and was never displayed. The Responses stream adapter now turns that content into reasoning text for this model only, and skips it when the item already carries a canonical summary or streamed deltas. Other models keep the field invisible because it holds real ciphertext there. ([#221](https://github.com/patlux/pi-commandcode-provider/issues/221), [#225](https://github.com/patlux/pi-commandcode-provider/pull/225))
+
+### Contributors
+
+- @ThomasByr — reported the missing `zai-org/GLM-5.3` thinking with a clear reproduction ([#221](https://github.com/patlux/pi-commandcode-provider/issues/221)).
+- @pierreraby — isolated the wire behaviour with bounded live captures, added the per-model stream repair with regression tests ([#225](https://github.com/patlux/pi-commandcode-provider/pull/225)), and prepared this release.
+
+## 0.8.5 - 2026-11-17
+
+- Add reviewed display pricing for the two Provider API additions: `Qwen/Qwen4-Max` at $1.50 input / $4.50 output / $0.075 cache read / $1.875 cache write per million tokens, and `tencent/hy4-flash` at $0.07 / $0.281 / $0.003 with no cache-write charge. Both values come from the official pricing page rows `qwen-4-max` and `tencent/hy4-flash`, publish no long-context tier, and carry no promotion. ([#220](https://github.com/patlux/pi-commandcode-provider/pull/220))
+- Refresh the capability snapshot to `command-code@1.89.2`: advertise image input, reasoning and selectable efforts for `Qwen/Qwen4-Max` (`off`, `low`, `high`, `xhigh`) and `tencent/hy4-flash` (`off`, `high`). Add text-only reasoning for `recursive/flint-v1.0:free`, with no selectable effort metadata. All three retain the default 65,536-token output limit, capped by context size, and use Responses when advertised by the API. Add Flint's reviewed zero display prices while its undated free tier lasts, and refresh the 101-model API and pricing snapshots to 2026-11-17. No model left the API; existing prices, endpoint routing rules and model-specific output limits are unchanged. ([#223](https://github.com/patlux/pi-commandcode-provider/pull/223))
+- Pin the GitHub Actions used by the catalog maintenance and memory-benchmark workflows to immutable commit SHAs. The version comments stay in place, and no trigger, permission, input or script changes. ([#222](https://github.com/patlux/pi-commandcode-provider/pull/222))
+
+### Contributors
+
+- @sandexzx — refreshed the reviewed pricing snapshot for `Qwen/Qwen4-Max` and `tencent/hy4-flash` ([#220](https://github.com/patlux/pi-commandcode-provider/pull/220)).
+- @pierreraby — refreshed the capability catalog and Flint pricing with regression tests ([#223](https://github.com/patlux/pi-commandcode-provider/pull/223)), pinned the maintenance workflow actions ([#222](https://github.com/patlux/pi-commandcode-provider/pull/222)), and prepared this release.
+
+## 0.8.4 - 2026-11-15
+
+- Stop handing revoked or rotated API keys back on refresh. `refreshToken` used to return the stored key unchanged with a new ten-year expiry. On Oh My Pi, that let OMP keep selecting a dead `/login` credential over a valid one, and every request failed with `401 Invalid 'Authorization' header or token`. Refresh now checks the key against `whoami` first, and a `401` there fails the refresh with the message `401 invalid_token`. OMP forces a refresh after a `401`; when the refresh fails with that message, it signs the credential out and uses the next stored one. A network error or 5xx response from `whoami` fails the refresh with its own error, which OMP treats as temporary and does not sign out. pi refreshes only on expiry, so it runs the new check only then. ([#217](https://github.com/patlux/pi-commandcode-provider/pull/217))
+- Refresh the capability snapshot to `command-code@1.89.1`: advertise image input, reasoning and selectable efforts for `claude-fable-5-2`, `google/gemini-4-carbon`, `meta/muse-ember` and `thinkingmachines/inkling-2-small:free`; raise Inkling 2 Small's output limit to 131,072 tokens; drop stale capability metadata for the retired `reflection/beam:free` and `stealth/crouton-alpha`. Public pricing checks pass for all 98 advertised models; prices and endpoint routing are unchanged. ([#218](https://github.com/patlux/pi-commandcode-provider/pull/218))
+
+### Contributors
+
+- @mrshu — reported and fixed revoked-key refresh handling on Oh My Pi, preserved the host cancellation contract, and added regression tests ([#217](https://github.com/patlux/pi-commandcode-provider/pull/217)).
+- @pierreraby — reviewed and validated the OAuth fix, refreshed the capability catalog with regression tests ([#218](https://github.com/patlux/pi-commandcode-provider/pull/218)), and prepared this release.
+
+## 0.8.3 - 2026-11-13
+
+- Tag the Responses `system`/`developer` and `user` items with the item-level `type: "message"` the Provider API adapter requires for `zai-org/GLM-5.3`, which answered `400 invalid_request: input item is missing type` on the first turn. The rewrite is limited to the models known to need the verbose form, so every other model keeps the exact body the host sends. ([#214](https://github.com/patlux/pi-commandcode-provider/issues/214), [#215](https://github.com/patlux/pi-commandcode-provider/pull/215))
+- Drop the inert `reasoning` block pi sends when thinking is off for `zai-org/GLM-5.3` and `mistral/mistral-large-4`, which reject `effort: "none"` with `unsupported output_config.effort` and `reasoning_effort none is not supported for this model`. Omitting the field succeeds; declaring `off: null` would clamp to the lowest allowed level and silently force reasoning on. The repair table is per-model and evidence-driven, so no other model's request body changes. ([#214](https://github.com/patlux/pi-commandcode-provider/issues/214), [#215](https://github.com/patlux/pi-commandcode-provider/pull/215))
+- Add the live Provider API addition `thinkingmachines/inkling-2-small:free` to the reviewed pricing snapshot at zero cost, free while the free tier lasts with no fixed expiry published, and refresh the 98-model API and pricing snapshots to 2026-11-13. The model is already usable through the live `/provider/v1/models` response with a zero estimate and an unknown-price warning; static capability metadata stays at `command-code@1.88.5`, so it remains text-only without reasoning or effort flags until upstream ships it. ([#213](https://github.com/patlux/pi-commandcode-provider/pull/213))
+
+### Contributors
+
+- @ThomasByr — reported the `zai-org/GLM-5.3` failures on the Responses endpoint with a minimal reproduction ([#214](https://github.com/patlux/pi-commandcode-provider/issues/214)).
+- @sandexzx — refreshed the reviewed pricing snapshot for `thinkingmachines/inkling-2-small:free` ([#213](https://github.com/patlux/pi-commandcode-provider/pull/213)).
+- @pierreraby — isolated and proved both wire causes against the live Provider API, swept all 74 `/responses` models to bound the blast radius, implemented the per-model repair table with tests, and prepared this release.
+
+## 0.8.2 - 2026-11-11
+
+- Price the November Provider API additions per million tokens: `claude-fable-5-2` at $8.00 input / $40.00 output / $0.20 cache read / $10.00 cache write, `google/gemini-4-carbon` at $2.00 / $10.00 / $0.10 with no cache-write charge, and `meta/muse-ember` at $0.10 / $0.50 / $0.004 with no cache-write charge. Remove the retired `stealth/crouton-alpha` and `reflection/beam:free` zero prices, and refresh the 97-model API and pricing snapshots to 2026-11-11. The new models were already usable through the live `/provider/v1/models` response with a zero estimate and an unknown-price warning; static capability metadata stays at `command-code@1.88.5`, so they remain text-only without reasoning or effort flags until upstream ships them. ([#211](https://github.com/patlux/pi-commandcode-provider/pull/211))
+- The daily catalog workflow passes its pricing gate again on the same 97-model snapshot, which closes the reopened maintenance incident [#207](https://github.com/patlux/pi-commandcode-provider/issues/207) on the next successful scheduled run.
+
+## 0.8.1 - 2026-11-09
+
+- Refresh the capability snapshot to `command-code@1.88.5`: advertise image input, reasoning and selectable efforts (`off`/`low`/`high`/`max`) for `deepseek/deepseek-v4.1-flash-ultrafast`, and drop the retired `poolside/laguna-s-2.1-free` reasoning flag, effort defaults and 32,768-token output limit. Add reviewed display pricing for the ultrafast model at $2.40 input / $9.60 output / $0.048 cache read per million tokens, with no cache-write charge and a single published rate, and remove the retired free `poolside/laguna-s-2.1-free` price entry. Refresh the 96-model API and pricing snapshots to 2026-11-09. Endpoint routing defaults are unchanged. ([#209](https://github.com/patlux/pi-commandcode-provider/pull/209))
+- The Provider API already lists new models without a package release, because the model list comes from the live `/provider/v1/models` response. Until this release the ultrafast model appeared there with a zero cost estimate, an unknown-price warning, text-only input, no reasoning flag and no effort levels; this update supplies the reviewed values. Models without a published output limit keep the shared 65,536-token default, capped by the context window.
+
+## 0.8.0 - 2026-11-05
+
+### Breaking changes and migration
+
+- Require documented Provider API access for inference, carrying [#164](https://github.com/patlux/pi-commandcode-provider/pull/164) by @patlux. `403 upgrade_required` stops without any internal `/alpha/generate` retry. Go users must use the official CLI within its supported plan or an account with Provider API entitlement; GOAT, Pro and Max retain their entitled API access. This deliberately supersedes the fallback hardened in #154 and the subsequent generate-specific fixes. Remove the retired client, serializers and Go live profile from the package; preserve credentials, sessions, endpoint choices and native host gates. Read-only quota/account endpoints remain an explicit exception, not an entitlement bypass. Retry after an entitlement change; sign in again only if changing accounts.
+- The Provider-only policy was integrated through [#203](https://github.com/patlux/pi-commandcode-provider/pull/203). Generate-only behavior, including the `COMMANDCODE_TASTE_LEARNING` opt-in, no longer applies. Native hosts own inference serialization, timeout and retry behavior; the extension no longer implements a generate retry loop. Updating does not delete or migrate credentials, sessions or persisted endpoint choices. A successful login or quota request is not evidence of API entitlement.
+
+### Improvements and fixes
+
+- Add `/commandcode-endpoint <model-id> auto|responses|chat-completions` for persistent per-model Provider API routing, carried forward from [#158](https://github.com/patlux/pi-commandcode-provider/pull/158) by @patlux. Choices survive refresh/restart and appear in status/diagnostics. Malformed routing files fall back to catalog routing with a visible warning; explicit command repair preserves their previous contents in a private backup. Wire changes replace stale compatibility flags rather than merging them, while same-wire host/user settings and Oh My Pi reasoning replay are preserved. The global routing default is unchanged; no automatic retries or mid-stream switching are added. Inference entitlement follows the breaking change above.
+
+- Preserve Chat Completions reasoning history on Oh My Pi; previous reasoning was dropped from follow-up requests. Carries the fix and real-host protocol contracts from [#162](https://github.com/patlux/pi-commandcode-provider/pull/162) by @patlux, with image-payload assertions, catalog preconditions and process cleanup hardened during the carry. Pi's reasoning behavior is unchanged.
+- Require a dedicated entrypoint typecheck against the installed Pi declarations, with compile-time host contracts. Copy model costs and context tiers into independent mutable registration metadata without applying request-time peak pricing; cover registration at peak and off-peak hours through the real Pi loader ([#198](https://github.com/patlux/pi-commandcode-provider/pull/198)).
+- Refresh the capability snapshot to `command-code@1.88.3`: advertise image input for `stealth/crouton-alpha`, plus reasoning and selectable efforts for Crouton (`low`/`medium`/`high`/`xhigh`/`max`) and `inclusionai/ling-3.1-flash-1019` (`low`/`medium`/`high`). Use their published output limits of 943,718 and 262,144 tokens respectively, still capped by the model's context window. Pricing and endpoint routing are unchanged.
+- Add content-free `/commandcode-diagnostics` reports, per-request body-chunk timing and error categories, plus explicit unknown-price warnings. Measurements use the caller's fetch hook without retaining request bodies. Carried forward from #159 by @patlux; the per-model endpoint routing from the same stack stays with #158.
+- Add guarded, bounded and deduplicated catalog maintenance alerts, carrying [#163](https://github.com/patlux/pi-commandcode-provider/pull/163) by @patlux through [#202](https://github.com/patlux/pi-commandcode-provider/pull/202). Two consecutive default-branch catalog failures create or reopen one bot-owned incident, and a processed current success comments and closes it. Recovery can be delayed by newer failed runs; loss of the reserved label can hide an incident and allow duplicates. See `RELEASE.md` for the operational limits and manual triage.
+
+### Integration and validation
+
+- This release includes the diagnostics, routing and reasoning carries [#180](https://github.com/patlux/pi-commandcode-provider/pull/180), [#200](https://github.com/patlux/pi-commandcode-provider/pull/200) and [#201](https://github.com/patlux/pi-commandcode-provider/pull/201), the catalog snapshot [#199](https://github.com/patlux/pi-commandcode-provider/pull/199), the entrypoint gate [#198](https://github.com/patlux/pi-commandcode-provider/pull/198), and the maintenance and entitlement carries #202 and #203.
+- Source and packed-package checks use real Pi and Oh My Pi hosts against isolated loopback mocks, including all three Provider API protocols, reasoning/tool/image history and persisted endpoint routing. These checks do not claim live account entitlement, billing accuracy or upstream performance. Existing catalog-workflow action pinning and host-action deprecation warnings remain separate maintenance work.
+
+### Contributors
+
+- @patlux (Patrick Wozniak) — authored the diagnostics, endpoint routing, Oh My Pi reasoning, maintenance policy and Provider API entitlement work carried forward from #159, #158, #162, #163 and #164.
+- @pierreraby — reviewed and adapted the carries, added integration and regression guards, updated capability metadata, introduced the real-host entrypoint gate, and prepared this release.
+
+## 0.7.12 - 2026-11-04
+
+- Reuse the shared credential redactor for `/commandcode-status` diagnostic text while preserving URL query, fragment, and userinfo removal. Defensive hardening with synthetic regression coverage, not a confirmed production leak. Carries the shared-redactor fix from #165 by @patlux ([#195](https://github.com/patlux/pi-commandcode-provider/pull/195)).
+- Clear the `/commandcode-status` stream-warning slot when the next Responses HTTP request starts, rather than keeping a one-off malformed-reasoning warning until restart. Other transports do not clear the slot; concurrent Responses requests still share it. Carries the warning-reset fix from #165 by @patlux, with precise reset semantics and a real Pi RPC regression ([#194](https://github.com/patlux/pi-commandcode-provider/pull/194)).
+- Preserve and double context-tier rates alongside base rates during DeepSeek V4 peak windows on the Provider API path. Copy the readonly catalog into an independent mutable cost table at the native-host boundary. The adapter's mutable return shape is guarded by the project typecheck and mutation tests; this does not extend typecheck coverage to the host entrypoint. This is a synthetic future-proofing case: no current time-priced model has context tiers. Carries the peak-tier fix from #165 by @patlux, with the native-host contract adapted during integration ([#193](https://github.com/patlux/pi-commandcode-provider/pull/193)).
+- Reset the transport probe on `/commandcode-refresh` so an upgraded Go account retries the Provider API with the same key. Prevent requests started before a reset or key change from overwriting the new probe result. Carries the refresh fix from #165 by @patlux, with same-key race coverage and a real Pi RPC wiring test ([#192](https://github.com/patlux/pi-commandcode-provider/pull/192)).
+- Make server-side taste learning opt-in on the legacy generate transport via `COMMANDCODE_TASTE_LEARNING=1`, always disabled under `CMD_ZDR=1` or `COMMANDCODE_ZDR=1`. Caller headers cannot override this policy, regardless of casing. Document the working-directory, project-slug, and session metadata. Carries the taste-learning fix from #165 by @patlux, with the header-override review concern addressed ([#191](https://github.com/patlux/pi-commandcode-provider/pull/191)).
+- Validate pasted `/login` API keys against the configured `COMMANDCODE_API_BASE` instead of always calling production, with a 15-second deadline even when fetch ignores cancellation. An explicitly empty base is preserved instead of silently sending the key to production. Carries the login-validation fix from #165 by @patlux ([#190](https://github.com/patlux/pi-commandcode-provider/pull/190)).
+- Read ambient credentials through one shared reader for the Provider API, generate fallback, and quota commands. The generate fallback now follows the documented `.commandcode` → pi → `.omp` file order and accepts the `"command-code": "user_..."` string form. `PI_CODING_AGENT_DIR` redirects the pi slot without falling back to the default pi profile; `.commandcode` and `.omp` still resolve from `HOME`. Carries the credential-reader fix from #165 by @patlux ([#189](https://github.com/patlux/pi-commandcode-provider/pull/189)).
+- Require the matching login state token before honoring OAuth callback errors, and reject the local development browser origin `http://localhost:3000`. Invalid callbacks leave the server waiting for the legitimate login. Carried forward from @patlux's #165 (`a918138`); callbacks that omit the state on cancellation now wait for the existing timeout and manual-key fallback instead of cancelling immediately ([#186](https://github.com/patlux/pi-commandcode-provider/pull/186)).
+- Add reviewed zero display pricing for `stealth/crouton-alpha`, free up to 1,000 requests per day while the stealth preview lasts, with no fixed expiry published. Refresh the API/pricing snapshots to 96 models, verified on 2026-11-04. CLI capability metadata remains unchanged at `command-code@1.88.2`; Crouton keeps conservative text-only, non-reasoning defaults with a 65,536-token output limit and uses its advertised Chat Completions endpoint ([#188](https://github.com/patlux/pi-commandcode-provider/pull/188)).
+- Report generate response-body stalls as timeouts instead of user cancellations, retrying only while no visible content has been emitted and the retry budget remains. Real user cancellations still abort without retry. Carried forward from @patlux's #165 (`cef7402`); the native Provider API transports are unchanged ([#187](https://github.com/patlux/pi-commandcode-provider/pull/187)).
+- Add reviewed display pricing for `inclusionai/ling-3.1-flash-1019` after its free preview ended on 2026-11-03 at 16:00 UTC: $0.30 input / $0.90 output / $0.06 cache read per million tokens, with no cache-write charge. Remove the retired `:free` entry and its dated pricing guard, and refresh the 95-model snapshot against the Provider API. The existing `inclusionai/ling-3.1-flash` keeps its own list rates. The CLI still publishes no capability metadata for the 1019 model, so it retains conservative text-only, non-reasoning defaults with a 65,536-token output limit ([#185](https://github.com/patlux/pi-commandcode-provider/pull/185)).
+- Refresh the capability snapshot pin to `command-code@1.88.2`; upstream reports no capability or output-limit changes ([#178](https://github.com/patlux/pi-commandcode-provider/pull/178)).
+- Stabilize the abort regression test by cancelling after the first observed text delta, verifying iterator completion and upstream closure, and bounding failed-test teardown. Cover immediate and delayed mock responses; no runtime behavior change ([#196](https://github.com/patlux/pi-commandcode-provider/pull/196)).
+
+### Contributors
+
+- @patlux (Patrick Wozniak) — authored the nine auth, credential, privacy, transport, pricing-tier and diagnostic-redaction lots carried forward from #165 through #186, #187 and #189–#195.
+- @pierreraby — reviewed and adapted the carries, contributed integration guards and tests, maintained model pricing, stabilized the abort test, and prepared this release.
+
+## 0.7.11 - 2026-10-28
+
+- Refresh the static capability snapshot to `command-code@1.88.1`, which publishes metadata for two models the CLI previously did not describe: `moonshotai/Kimi-K3.1-Pro` finally gains image input, reasoning, and selectable `low`/`high`/`max` efforts instead of the conservative text-only defaults it carried since 0.7.10, and the newly advertised `gpt-6.1-terra` arrives with image input, reasoning, and `low`/`medium`/`high`/`xhigh`/`max` efforts. Neither model publishes a model-specific output limit, so both keep the 65,536-token default. No other model metadata changed ([#175](https://github.com/patlux/pi-commandcode-provider/pull/175)).
+- Add reviewed display pricing for `gpt-6.1-terra`, verified against the official pricing page on 2026-10-28: $1 input / $5 output / $0.05 cache read / $1.25 cache write per million tokens up to 272K tokens, and $2 input / $7.5 output / $0.1 cache read / $2.5 cache write above that threshold. The reviewed snapshot now covers all 94 advertised models, so the daily catalog job stops reporting a missing price ([#175](https://github.com/patlux/pi-commandcode-provider/pull/175)).
+- Stop counting Oh My Pi's skill-description pre-passes as agent requests in `test-omp-compat.mjs`. OMP 18.13 compresses skill descriptions into routing hints at start-up by calling the configured model once per skill, which added a second `POST /provider/v1/chat/completions` and failed the request-count assertion against an unmodified `main`. Pre-passes are now counted separately, keyed on their body shape (user messages only — agent turns always carry a system prompt), and keep the ordinary mock response under the `403 upgrade_required` scenario so the fallback stays the only failing path. Test-only change; verified against OMP 18.12.6 and 18.13.2 ([#176](https://github.com/patlux/pi-commandcode-provider/pull/176)).
+
+## 0.7.10 - 2026-10-23
+
+- Refresh the static capability snapshot to `command-code@1.88.0`, which drops image input for `xiaomi/mimo-v2.5` and publishes no other metadata change. Add reviewed display pricing for the newly advertised `moonshotai/Kimi-K3.1-Pro` at $2 input / $10 output / $0.2 cache read per million tokens with no cache-write charge, verified against the official pricing page on 2026-10-23; the CLI does not publish capability metadata for it yet, so it keeps conservative text-only, non-reasoning defaults with a 65,536-token output limit until the snapshot catches up. Retire `xiaomi/mimo-v2.5` and `xiaomi/mimo-v2.5-pro`, which neither the API nor the pricing page lists anymore, and drop their display prices. The reviewed snapshot covers all 93 advertised models.
+
+## 0.7.9 - 2026-10-22
+
+- Pin the capability snapshot to `command-code@1.87.2`, covering all 94 advertised models; the `x-command-code-version` header sent on the generate fallback reports that CLI version.
+- Add reviewed display pricing for the newly advertised models, verified against the official pricing page on 2026-10-22: `minimax/minimax-m3.1-flash` at $0.15 input / $0.60 output / $0.015 cache read per million tokens, with image input, reasoning and `low`/`medium`/`high`/`xhigh`/`max` efforts; `ornith/ornith-1.5-122b` at $0.16 input / $0.64 output / $0.02 cache read with image input and reasoning but no selectable efforts; and the capacity-limited free `reflection/beam:free`, which gains reasoning with the same five efforts and a 131,072-token output limit. No cache-write charge applies to the new models.
+- Add image input, reasoning, and selectable `low`/`medium`/`high` efforts for `meta/muse-spark-open` and `nvidia/nemotron-3.5-super-vl` ([#167](https://github.com/patlux/pi-commandcode-provider/pull/167)).
+- Retire models the API no longer advertises: the free `stealth/cat-jam:free` preview, `inclusionai/ling-3.0-flash-sante:free`, and the two promotions that ended on 2026-10-22 — `minimax/minimax-m3.1-flash:free` (10:45 UTC) and `ornith/ornith-1.5-122b:free` (06:00 UTC). Their capability metadata, display prices, dated pricing guards and fixture entries are removed, so `TEMPORARY_PRICING` is empty until the pricing page publishes another dated promotion. The paid variants keep their rates, and Beam's capacity-limited free pricing has no published expiry ([#169](https://github.com/patlux/pi-commandcode-provider/pull/169)).
+- Disable npm lifecycle scripts while the catalog checker inspects the published CLI package, so an upstream `preinstall` or `postinstall` script cannot run during model-metadata comparison or synchronization ([#157](https://github.com/patlux/pi-commandcode-provider/pull/157)).
+
+### Contributors
+
+- @sandexzx — refreshed the capability catalog and contributed the reviewed pricing for Beam, MiniMax M3.1 Flash and Ornith 1.5 122B ([#167](https://github.com/patlux/pi-commandcode-provider/pull/167), [#169](https://github.com/patlux/pi-commandcode-provider/pull/169)).
+- @pierreraby — independently verified the catalog, pricing and promotion-expiry deltas, and prepared this release.
+
+## 0.7.8 - 2026-10-15
+
+- Redact sensitive text in direct stream errors and normalized context-overflow messages before returning them to the host. This closes two error-reporting paths that did not use the shared redactor; it is defensive hardening, not a claim of a confirmed credential leak ([#155](https://github.com/patlux/pi-commandcode-provider/pull/155)).
+- Enforce one overall deadline for quota requests, including fetch implementations that ignore cancellation and stalled JSON/error-body reads. Preserve partial quota data and existing timeout reporting instead of leaving `/commandcode-quota` hanging ([#152](https://github.com/patlux/pi-commandcode-provider/pull/152)).
+- Continue to the generate fallback if a Provider API stream iterator rejects after an inspected `403 upgrade_required` response. Keep exactly one start event, expose only the generate result, and propagate unrelated failures unchanged. This is a defensive guard; the iterator-rejection behavior was not reproduced with the tested Pi/OMP adapters ([#154](https://github.com/patlux/pi-commandcode-provider/pull/154)).
+- Refresh the static capability snapshot to `command-code@1.82.4`: add image input and reasoning efforts for `google/gemini-4-argon`, `meta/muse-wonder-1.0`, and `Qwen/Qwen3.8-Max-Prime`; replace the retired free Ling 3.1 Flash with `inclusionai/ling-3.1-flash`, preserving its reasoning efforts and 32,768-token output limit. Max Prime has a 131,072-token output limit (#153).
+- Fix catalog synchronization with the CLI's new model-object layout. Read explicit input modalities instead of the removed global text-only set, and project the CLI's additional `file` modality onto the host's supported text/image inputs (#153).
+- Add reviewed display pricing for Gemini 4 Argon, Muse Wonder, Qwen 3.8 Max Prime, paid Ling 3.1 Flash, Nemotron 3.5 Super VL, Muse Spark Open, and the free Cat Jam preview. Remove the retired free Ling entry. Prices and context tiers were verified against the official pricing page on 2026-10-15; the snapshot covers all 93 advertised models. Cat Jam is free only while its stealth preview lasts, with no published expiry. Models not yet present in CLI 1.82.4 keep conservative capability defaults until upstream metadata is available (#153).
+
+### Contributors
+
+- @karaaslanz — hardened error redaction and quota deadlines, and contributed the defensive generate-fallback guard (#155, #152, #154).
+- @sandexzx — refreshed the capability catalog and reviewed pricing for Gemini 4 Argon and Muse Wonder, forming the basis of the updated catalog release (#153).
+- @pierreraby — independently reviewed and validated the contributor changes before the maintainer follow-ups (#152, #153, #154, #155).
+
+## 0.7.7 - 2026-10-11
+
+- Recognize the `off` reasoning effort now published for the DeepSeek V4 and V4.1 models, so the catalog parser no longer rejects it and the generate transport never forwards `off` as `reasoning_effort`. The Provider API and Oh My Pi adapters translate the level from the model's thinking metadata on their own wire.
+- Refresh the static capability snapshot to `command-code@1.79.2`: add `claude-haiku-5-5`, `mistral/mistral-large-4` (image input, 262K output limit), and the free `stealth/glyph-cluster:free`; retire `stealth/pixel-canary` and `stealth/space-bunny-alpha`.
+- Add reviewed display pricing for the refreshed catalog — `claude-haiku-5-5` with its 100K long-context tier, `mistral/mistral-large-4`, and the free `stealth/glyph-cluster:free` — drop the retired `stealth/space-bunny-alpha`, and correct the `claude-sonnet-5-5` cache-read rate to $0.10 per million tokens, verified against the official pricing page on 2026-10-09. The snapshot now covers all 87 advertised models.
+- Fix `400 input[N].call_id` failures on the `/alpha/generate` fallback by shortening compound Responses tool-call ids (`<call_id>|<item_id>`, 73 characters in the reported session) to the 64-character wire limit. The mapping is deterministic per request and shared by tool calls and their results, so pairing is preserved and distinct ids never collide; short ids pass through unchanged and the Provider API path is untouched ([#141](https://github.com/patlux/pi-commandcode-provider/issues/141)).
+- Replay prior assistant reasoning on the generate transport so the model can see its own earlier thinking on follow-up turns, matching the Command Code CLI's `/alpha/generate` wire (`toWireMessages` in `command-code@1.79.2`), which replays every thinking block as a `reasoning` part with no model check and no signature. Prior reasoning was dropped in 0.5.0, which made multi-turn tasks whose state lives only in thinking — plans, games, consistency checks — silently re-decide on the fallback transport.
+- Reject local OAuth callback requests that carry an untrusted browser `Origin` before any callback payload is processed, so a cross-origin forged `text/plain` POST (including a forged `access_denied`) can no longer terminate a pending browser login ([#149](https://github.com/patlux/pi-commandcode-provider/pull/149)). Origin-less local clients, the trusted Command Code/localhost origins, and the state-mismatch flow are unchanged.
+
+### Contributors
+
+- @sandexzx — refreshed the Command Code catalog to `1.79.2`, taught the parser the new `off` reasoning effort, and added the matching reviewed pricing (#145).
+- @szpoont — reported the generate fallback's `call_id` length failures with a reproducible session export (#141).
+- @LongLongBigInt — diagnosed the dropped assistant reasoning across generate turns and contributed the replay fix with cumulative fixtures (#146, #148).
+- @karaaslanz — hardened the local OAuth callback against forged browser origins and caught the short-ID collision edge case in the tool-call ID fix (#144, #149).
+
+## 0.7.6 - 2026-10-06
+
+- Correct the display input price for `stepfun/Step-3.5-Flash` to $0.09 per million tokens and add the `Qwen/Qwen3.6-Plus` long-context tier above 256K tokens, verified against the official pricing page on 2026-10-06. Mark the unchanged, expired `qwen-3.7-max-2x-usage` badge as reviewed in the pricing checker while keeping it visible in reports; changed deal terms and price drift still require review.
+- Restore incremental reasoning on the Provider API OpenAI Responses wire by translating Command Code's non-standard `response.reasoning.delta` events into the canonical `response.reasoning_text.delta` before they reach pi-ai, including valid trailing frames without a final blank line. Reasoning now streams while the reasoning item is still open instead of appearing only at `response.output_item.done`. Unsupported reasoning event shapes remain unchanged and produce a content-free warning in `/commandcode-status`. Reproduced with `deepseek/deepseek-v4.1-flash-fast`; standard Responses events, Chat Completions, Anthropic Messages, and the generate fallback are unchanged.
+- Add a read-only `npm run check:commandcode-pricing` command that compares the live Provider API catalog and the official pricing page against `MODEL_COSTS`, reporting missing local prices, changed base rates and context tiers, time-policy drift, and expired promotions. It runs in the daily catalog workflow and applicable pull requests, publishes its report to the Actions summary, and never edits prices.
+- Add reviewed display pricing for the October catalog additions — `claude-sonnet-5-5`, `gpt-6.1-sol` (with its 272K long-context tier), `deepseek/deepseek-v4.1-flash-fast`, and the free `inclusionai/ling-3.1-flash:free`. Apply the DeepSeek V4 weekday peak-pricing window to `deepseek/deepseek-v4.1-flash-fast`. Models absent from `MODEL_COSTS` silently fall back to a zero display cost, so the snapshot now covers all 85 advertised models.
+
+### Contributors
+
+- @sandexzx — added October catalog display pricing (#135), built the pricing-drift checker (#136), and restored incremental Responses reasoning (#138).
 
 ## 0.7.5 - 2026-10-06
 

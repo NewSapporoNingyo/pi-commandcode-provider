@@ -10,7 +10,7 @@
 
 import assert from "node:assert/strict"
 import { spawn, spawnSync } from "node:child_process"
-import { accessSync, constants, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { accessSync, constants, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { createServer } from "node:http"
 import { tmpdir } from "node:os"
 import { delimiter, dirname, join, resolve } from "node:path"
@@ -52,14 +52,26 @@ if (!OMP_BIN) {
 const tempHome = mkdtempSync(join(tmpdir(), "omp-cc-home-"))
 const modelsConfigPath = join(tempHome, "mock-models.ini")
 writeFileSync(modelsConfigPath, `[models]\n${TEST_MODEL} = true\nQwen/Qwen3.7-Max = true\n`)
+let generateRequestCount = 0
 let requestCount = 0
+let skillDescriptionRequestCount = 0
 let modelListRequestCount = 0
 let lastRequestBody
 let requestBodies = []
 let lastRequestHeaders = {}
 // When true the mock Provider API answers 403 upgrade_required so the
-// transport router falls back to the legacy /alpha/generate transport.
+// transport must report denial without retrying /alpha/generate.
 let providerUpgradeRequired = false
+
+// OMP >= 18.13 compresses skill descriptions into routing hints before the
+// first turn by calling the configured model with user messages only. Agent
+// turns always carry a system prompt, so "every message is a user message"
+// identifies the pre-pass without matching on OMP's prompt wording.
+function isSkillDescriptionRequest(body) {
+  const messages = body?.messages
+  if (!Array.isArray(messages) || messages.length === 0) return false
+  return messages.every((message) => message?.role === "user")
+}
 
 const server = createServer((req, res) => {
   if (req.method === "GET" && req.url === "/provider/v1/models") {
@@ -92,27 +104,42 @@ const server = createServer((req, res) => {
   }
 
   if (req.method === "POST" && req.url === "/provider/v1/chat/completions") {
-    requestCount += 1
-    lastRequestHeaders = Object.fromEntries(
-      Object.entries(req.headers).map(([key, value]) => [
-        key,
-        Array.isArray(value) ? value.join(", ") : (value ?? ""),
-      ]),
-    )
-
     let body = ""
     req.on("data", (chunk) => {
       body += chunk.toString("utf-8")
     })
     req.on("end", () => {
+      let parsedBody
       try {
-        lastRequestBody = JSON.parse(body)
-        requestBodies.push(lastRequestBody)
+        parsedBody = JSON.parse(body)
       } catch {
-        lastRequestBody = undefined
+        parsedBody = undefined
       }
 
-      if (providerUpgradeRequired) {
+      // OMP >= 18.13 compresses skill descriptions into one-line routing hints
+      // at start-up, before the first agent turn, by calling the configured
+      // model once per skill. Those pre-passes are not agent turns: counting
+      // them here made `requestCount` depend on the host's skills feature and
+      // on how many skills the repository ships.
+      const skillDescriptionRequest = isSkillDescriptionRequest(parsedBody)
+      if (skillDescriptionRequest) {
+        skillDescriptionRequestCount += 1
+      } else {
+        requestCount += 1
+        lastRequestHeaders = Object.fromEntries(
+          Object.entries(req.headers).map(([key, value]) => [
+            key,
+            Array.isArray(value) ? value.join(", ") : (value ?? ""),
+          ]),
+        )
+        lastRequestBody = parsedBody
+        requestBodies.push(parsedBody)
+      }
+
+      // The entitlement denial is exercised by agent requests only: a pre-pass
+      // failing with 403 would abort the compression instead of the turn under
+      // test, so pre-passes keep the ordinary mock response.
+      if (providerUpgradeRequired && !skillDescriptionRequest) {
         res.writeHead(403, { "Content-Type": "application/json; charset=utf-8" })
         res.end(JSON.stringify({ error: { code: "upgrade_required" } }))
         return
@@ -136,42 +163,12 @@ const server = createServer((req, res) => {
     return
   }
 
-  if (req.method !== "POST" || req.url !== "/alpha/generate") {
-    res.writeHead(404)
-    res.end("Not found")
-    return
+  if (req.method === "POST" && req.url === "/alpha/generate") {
+    generateRequestCount += 1
+    requestCount += 1
   }
-
-  requestCount += 1
-  lastRequestHeaders = Object.fromEntries(
-    Object.entries(req.headers).map(([key, value]) => [
-      key,
-      Array.isArray(value) ? value.join(", ") : (value ?? ""),
-    ]),
-  )
-
-  let generateBody = ""
-  req.on("data", (chunk) => {
-    generateBody += chunk.toString("utf-8")
-  })
-  req.on("end", () => {
-    try {
-      lastRequestBody = JSON.parse(generateBody)
-      requestBodies.push(lastRequestBody)
-    } catch {
-      lastRequestBody = undefined
-    }
-
-    res.writeHead(200, {
-      "Content-Type": "text/plain; charset=utf-8",
-      "Transfer-Encoding": "chunked",
-    })
-    res.write(`${JSON.stringify({ type: "text-delta", text: "mock-omp-ok" })}\n`)
-    res.write(
-      `${JSON.stringify({ type: "finish", finishReason: "stop", totalUsage: { inputTokens: 1, outputTokens: 1 } })}\n`,
-    )
-    res.end()
-  })
+  res.writeHead(404)
+  res.end("No internal generation endpoint")
 })
 
 await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve))
@@ -330,15 +327,18 @@ try {
   assert.doesNotMatch(result.stdout + result.stderr, /Failed to load extension/)
 
   console.log("[omp-compat] print mode through real extension and mock API")
+  const chatArgs = ["-e", EXT_PATH, "-p", "say mock token", "--model", `commandcode/${TEST_MODEL}`]
   requestCount = 0
+  skillDescriptionRequestCount = 0
   requestBodies = []
-  const print = await runOmp(
-    ["-e", EXT_PATH, "-p", "say mock token", "--model", `commandcode/${TEST_MODEL}`],
-    30_000,
-  )
+  const print = await runOmp(chatArgs, 30_000)
   assert.equal(print.code, 0, print.stderr)
   assert.match(print.stdout, /mock-omp-ok/)
-  assert.equal(requestCount, 1)
+  assert.equal(
+    requestCount,
+    1,
+    `expected one agent request (skill-description pre-passes: ${skillDescriptionRequestCount})`,
+  )
   assert.equal(
     lastRequestHeaders.authorization,
     "Bearer mock-key",
@@ -347,12 +347,49 @@ try {
   assert.equal(lastRequestBody?.model, TEST_MODEL)
   assert.ok(Array.isArray(lastRequestBody?.messages))
 
+  // The settings.json opt-in is pi-only. OMP keeps the environment contract, so
+  // a settings.json left behind by a pi install must not turn ZDR on there;
+  // CMD_ZDR=1 stays the control that still works.
+  console.log("[omp-compat] a leftover settings.json does not enable ZDR")
+  const zdrOffEnv = { CMD_ZDR: undefined, COMMANDCODE_ZDR: undefined }
+  // A native OMP config keeps OMP from migrating the legacy settings.json out
+  // of the way, so the leftover file really is there when OMP starts.
+  writeFileSync(join(agentDir, "config.yml"), "{}\n", { flag: "wx" })
+  writeFileSync(
+    join(agentDir, "settings.json"),
+    JSON.stringify({ commandcode: { enableZDR: true } }),
+    "utf8",
+  )
+  requestCount = 0
+  skillDescriptionRequestCount = 0
+  lastRequestHeaders = {}
+  const leftoverSettings = await runOmp(chatArgs, { env: zdrOffEnv })
+  assert.equal(leftoverSettings.code, 0, leftoverSettings.stderr)
+  assert.match(leftoverSettings.stdout, /mock-omp-ok/)
+  assert.equal(requestCount, 1)
+  assert.equal(
+    JSON.parse(readFileSync(join(agentDir, "settings.json"), "utf8")).commandcode.enableZDR,
+    true,
+    "the leftover settings.json must still be present to prove OMP ignored it",
+  )
+  assert.equal(lastRequestHeaders["x-cmd-zdr"], undefined)
+
+  console.log("[omp-compat] CMD_ZDR=1 still enables ZDR on OMP")
+  requestCount = 0
+  skillDescriptionRequestCount = 0
+  lastRequestHeaders = {}
+  const envZdr = await runOmp(chatArgs, { env: { ...zdrOffEnv, CMD_ZDR: "1" } })
+  assert.equal(envZdr.code, 0, envZdr.stderr)
+  assert.match(envZdr.stdout, /mock-omp-ok/)
+  assert.equal(requestCount, 1)
+  assert.equal(lastRequestHeaders["x-cmd-zdr"], "1")
+  rmSync(join(agentDir, "settings.json"), { force: true })
+
   // OMP stores `/login` credentials in agent.db and consults them only when
   // the extension does not install a config API key. main registered the
   // unresolved `$COMMAND_CODE_API_KEY` placeholder, which OMP kept as a
   // literal config override and sent as the Bearer token, so stored
   // credentials never reached the request (401).
-  const chatArgs = ["-e", EXT_PATH, "-p", "say mock token", "--model", `commandcode/${TEST_MODEL}`]
   const noEnvKey = { COMMAND_CODE_API_KEY: undefined, COMMANDCODE_API_KEY: undefined }
 
   console.log("[omp-compat] stored /login OAuth credential is used when no env key exists")
@@ -363,6 +400,7 @@ try {
     expires: Date.now() + 24 * 60 * 60 * 1000,
   })
   requestCount = 0
+  skillDescriptionRequestCount = 0
   lastRequestHeaders = {}
   const oauthChat = await runOmp(chatArgs, { env: noEnvKey })
   assert.equal(oauthChat.code, 0, oauthChat.stderr)
@@ -373,6 +411,7 @@ try {
   console.log("[omp-compat] stored /login API key credential is used when no env key exists")
   seedOmpCredential({ type: "api_key", key: "stored-api-key" })
   requestCount = 0
+  skillDescriptionRequestCount = 0
   lastRequestHeaders = {}
   const apiKeyChat = await runOmp(chatArgs, { env: noEnvKey })
   assert.equal(apiKeyChat.code, 0, apiKeyChat.stderr)
@@ -382,6 +421,7 @@ try {
 
   console.log("[omp-compat] --api-key wins over a stored credential")
   requestCount = 0
+  skillDescriptionRequestCount = 0
   lastRequestHeaders = {}
   const cliKeyChat = await runOmp([...chatArgs, "--api-key", "cli-key"], { env: noEnvKey })
   assert.equal(cliKeyChat.code, 0, cliKeyChat.stderr)
@@ -391,6 +431,7 @@ try {
 
   console.log("[omp-compat] COMMAND_CODE_API_KEY still works alongside a stored credential")
   requestCount = 0
+  skillDescriptionRequestCount = 0
   lastRequestHeaders = {}
   const envKeyChat = await runOmp(chatArgs)
   assert.equal(envKeyChat.code, 0, envKeyChat.stderr)
@@ -401,15 +442,29 @@ try {
   console.log("[omp-compat] no credential at all never sends the placeholder")
   seedOmpCredential(undefined)
   requestCount = 0
+  skillDescriptionRequestCount = 0
   lastRequestHeaders = {}
   const noKeyChat = await runOmp(chatArgs, { env: noEnvKey })
   assert.equal(requestCount, 0, JSON.stringify(lastRequestHeaders))
   assert.doesNotMatch(noKeyChat.stdout + noKeyChat.stderr, /\$COMMAND_CODE_API_KEY/)
 
-  console.log("[omp-compat] developer advisory reaches the legacy generate request body")
+  console.log("[omp-compat] denied Provider API access never retries generate")
   requestCount = 0
   requestBodies = []
   providerUpgradeRequired = true
+  const denied = await runOmp([...chatArgs, "--no-title"])
+  assert.match(denied.stdout + denied.stderr, /Provider API access is required/)
+  assert.doesNotMatch(denied.stdout, /mock-omp-ok/)
+  assert.equal(requestCount, 1)
+  assert.equal(generateRequestCount, 0)
+  assert.equal(requestBodies[0]?.params, undefined)
+  providerUpgradeRequired = false
+
+  console.log("[omp-compat] developer advisory reaches the Provider API request body")
+  requestCount = 0
+  skillDescriptionRequestCount = 0
+  requestBodies = []
+  providerUpgradeRequired = false
   const advisoryRun = await runOmp(
     [
       "-e",
@@ -429,12 +484,12 @@ try {
   assert.match(advisoryRun.stdout, /mock-omp-ok/)
 
   const promptBodies = requestBodies.filter((body) =>
-    JSON.stringify(body?.params?.messages ?? []).includes("say mock token"),
+    JSON.stringify(body?.messages ?? []).includes("say mock token"),
   )
-  assert.ok(promptBodies.length >= 1, "expected at least one generate request with the prompt")
+  assert.ok(promptBodies.length >= 1, "expected at least one provider request with the prompt")
 
   for (const body of promptBodies) {
-    const messages = body?.params?.messages ?? []
+    const messages = body?.messages ?? []
     const advisoryMessages = messages.filter((message) =>
       JSON.stringify(message).includes("Stop and correct the benchmark."),
     )
@@ -458,7 +513,7 @@ try {
       "advisory must keep its chronological position relative to the prompt",
     )
     assert.doesNotMatch(
-      String(body?.params?.system ?? ""),
+      JSON.stringify(messages.filter((message) => message.role === "system")),
       /Stop and correct the benchmark|<advisory/,
       "advisory must not be hoisted into the system prompt",
     )
