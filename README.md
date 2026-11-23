@@ -90,14 +90,16 @@ Edit `commandcode-models.ini` in this plugin's directory, then run `/commandcode
 
 ```ini
 [models]
-gpt-5.6-sol = true
+gpt-6-luna = true
 google/gemini-3.8-flash = true
 xiaomi/mimo-v2.6-pro = false
 ```
 
 Only exact, case-sensitive IDs set to `true` appear in the model picker. Entries set to `false` and unlisted IDs are disabled. You can add a new model's exact Provider API ID to enable it. The file supports UTF-8 (including BOM), LF or CRLF, blank lines, and whole-line `;` or `#` comments. Duplicate IDs, unknown sections and values other than `true` or `false` produce a file-and-line warning. An empty `[models]` section disables every Command Code model.
 
-The initial selection enables 17 models: models included in the [GOAT plan](https://commandcode.ai/docs/plans/goat) with at least $40 in monthly credits, plus its three free models, as verified on 2026-10-06. Each group is annotated in the INI. Kimi K3 is enabled at its temporary $60 allowance through 2026-10-07; its switch does not change automatically when the promotion ends. Future models stay disabled until you explicitly enable them. Refresh and metadata synchronization never rewrite your INI. Because the file lives inside the plugin, preserve your edits when updating or replacing the package; `COMMANDCODE_MODELS_CONFIG` can point to an independent INI instead.
+The default GOAT selection was verified on 2026-11-23 and enables 19 models. It includes 15 models with at least $40 in monthly credits, the free models Flint and Glyph Cluster, and the low-cost models GPT-6 Luna and Claude Haiku 5.5. The INI labels each group. [GOAT model list and credits](https://commandcode.ai/docs/plans/goat)
+
+Future models stay disabled until you explicitly enable them. Refresh and metadata synchronization preserve your INI. To keep your edits across package updates, point `COMMANDCODE_MODELS_CONFIG` to an independent INI.
 
 Online refreshes remove enabled models missing from the latest valid Provider API list and display a warning naming them. Their INI switches stay enabled, so they return if upstream restores them. Disabled models' additions, removals or malformed details are ignored. Network or response failures use the last valid filtered catalog and do not establish that a model was delisted. Disabling models works offline; a newly enabled model absent from the cache needs a successful online refresh.
 

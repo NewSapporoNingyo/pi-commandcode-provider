@@ -17,7 +17,8 @@ const ini = readFileSync(defaultConfig, "utf8")
 const expectedIds = [...ini.matchAll(/^([^;#\s]+)\s*=\s*true\s*$/gm)]
   .map((match) => match[1])
   .sort()
-assert.equal(expectedIds.length, 17)
+assert.equal(expectedIds.length, 19)
+const startupModelId = "gpt-6-luna"
 
 function findPiCli() {
   if (process.env.PI_SELECTION_CLI) return resolve(process.env.PI_SELECTION_CLI)
@@ -124,7 +125,7 @@ function startRpc(override) {
       "--provider",
       "commandcode",
       "--model",
-      "gpt-5.6-sol",
+      startupModelId,
     ],
     { cwd: root, env, stdio: ["pipe", "pipe", "pipe"] },
   )
@@ -209,7 +210,7 @@ try {
   await rpc.stop()
   rpc = startRpc(true)
   assert.deepEqual(await modelIds(rpc), expectedIds)
-  const first = "gpt-5.6-sol"
+  const first = startupModelId
   const second = "google/gemini-3.8-flash"
   select([first, second])
   await refresh(rpc)
@@ -256,14 +257,14 @@ try {
   servedIds = [first]
   select([first])
   await refresh(rpc)
-  writeFileSync(configPath, "[models]\ngpt-5.6-sol = invalid\n")
+  writeFileSync(configPath, `[models]\n${first} = invalid\n`)
   await refresh(rpc)
   assert.deepEqual(await modelIds(rpc), [first])
   assert.ok(notifications(rpc).some((event) => event.message.includes("selection.ini:2:")))
   assert.equal(inferenceRequests, 0)
   assert.equal(readFileSync(defaultConfig, "utf8"), ini, "plugin INI remains unchanged")
   console.log(
-    "[pi-selection] PASS: 17 defaults, INI reload, offline disable, removal/recovery, warning deduplication, empty list, invalid config, and package-relative path; no inference requests",
+    `[pi-selection] PASS: ${expectedIds.length} defaults, INI reload, offline disable, removal/recovery, warning deduplication, empty list, invalid config, and package-relative path; no inference requests`,
   )
 } finally {
   if (rpc) await rpc.stop()

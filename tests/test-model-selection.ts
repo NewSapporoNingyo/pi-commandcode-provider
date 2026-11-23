@@ -16,23 +16,25 @@ import {
 } from "../src/models.ts"
 
 export const DEFAULT_ENABLED_IDS = [
-  "gpt-5.6-sol",
   "zai-org/GLM-5.2",
+  "zai-org/GLM-5.3",
   "tencent/hy3-paid",
   "Qwen/Qwen3.8-27B",
+  "inclusionai/ling-3.1-flash",
+  "inclusionai/ling-3.1-flash-1019",
   "deepseek/deepseek-v4-flash",
   "deepseek/deepseek-v4.1-flash",
   "deepseek/deepseek-v4.1-flash-fast",
   "moonshotai/Kimi-K2.7-Code",
-  "moonshotai/Kimi-K3",
   "z-ai/glm-5.3-flash",
   "meituan/LongCat-2.0",
   "MiniMaxAI/MiniMax-M3",
   "google/gemini-3.8-flash",
   "google/gemini-3.7-flash",
-  "poolside/laguna-s-2.1-free",
-  "inclusionai/ling-3.0-flash-sante:free",
-  "inclusionai/ling-3.1-flash:free",
+  "claude-haiku-5-5",
+  "gpt-6-luna",
+  "stealth/glyph-cluster:free",
+  "recursive/flint-v1.0:free",
 ].sort()
 
 describe("model selection INI", () => {
@@ -76,7 +78,8 @@ describe("model selection INI", () => {
     )
     assert.deepEqual([...(await loadModelSelection(path))].sort(), DEFAULT_ENABLED_IDS)
     const contents = await readFile(path, "utf8")
-    assert.match(contents, /2026-10-07/)
+    assert.match(contents, /^thinkingmachines\/inkling-2-small:free = false$/m)
+    assert.match(contents, /^gpt-5\.6-luna = false$/m)
     assert.match(contents, /xiaomi\/mimo-v2.6-pro = false/)
     assert.equal(getCommandCodeModelsConfigPath({ COMMANDCODE_MODELS_CONFIG: path }), path)
   })
