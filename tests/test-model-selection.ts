@@ -35,7 +35,7 @@ export const DEFAULT_ENABLED_IDS = [
   "claude-haiku-5-5",
   "gpt-6-luna",
   "stealth/glyph-cluster:free",
-  "recursive/flint-v1.0:free",
+  "subquadratic/subq-savant-1.4",
 ].sort()
 
 describe("model selection INI", () => {

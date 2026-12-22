@@ -28,9 +28,9 @@ const fixture = JSON.parse(await readFile(fixtureUrl, "utf-8")) as ModelCatalogS
 const pricingFixtureUrl = new URL("./fixtures/commandcode-pricing.json", import.meta.url)
 const pricingFixture = JSON.parse(await readFile(pricingFixtureUrl, "utf-8")) as PricingSnapshot
 const freeModels = new Set([
-  "recursive/flint-v1.0:free",
+  "recursive/flint-v1.1:free",
+  "reflection/beam-contributor:free",
   "stealth/glyph-cluster:free",
-  "thinkingmachines/inkling-2-small:free",
 ])
 
 function assertCost(
@@ -179,9 +179,9 @@ describe("MODEL_COSTS pricing overlay", () => {
       cacheWrite: 0,
     })
     assertCost("deepseek/deepseek-v4.1-flash-ultrafast", {
-      input: 2.4,
-      output: 9.6,
-      cacheRead: 0.048,
+      input: 1.2,
+      output: 4.8,
+      cacheRead: 0.024,
       cacheWrite: 0,
     })
     assertCost("stepfun/Step-3.5-Flash", {
@@ -250,12 +250,6 @@ describe("MODEL_COSTS pricing overlay", () => {
       cacheRead: 0.07,
       cacheWrite: 0,
     })
-    assertCost("meta/muse-spark-1.2-contributor", {
-      input: 0.1,
-      output: 0.2,
-      cacheRead: 0.002,
-      cacheWrite: 0,
-    })
   })
 
   it("uses reviewed rates for the November catalog additions", () => {
@@ -287,31 +281,95 @@ describe("MODEL_COSTS pricing overlay", () => {
   })
 
   it("prices Flint as free during its undated free tier", () => {
-    assertCost("recursive/flint-v1.0:free", {
+    assertCost("recursive/flint-v1.1:free", {
       input: 0,
       output: 0,
       cacheRead: 0,
       cacheWrite: 0,
     })
+    assert.equal(MODEL_COSTS["recursive/flint-v1.0:free"], undefined)
     assert.ok(
-      !TEMPORARY_PRICING.some((pricing) => pricing.models.includes("recursive/flint-v1.0:free")),
+      !TEMPORARY_PRICING.some((pricing) => pricing.models.includes("recursive/flint-v1.1:free")),
       "the source publishes no fixed expiry for this free tier",
     )
   })
 
-  it("prices Inkling 2 Small free as free during its undated free tier", () => {
-    assertCost("thinkingmachines/inkling-2-small:free", {
-      input: 0,
-      output: 0,
-      cacheRead: 0,
+  it("prices SubQ Savant 1.4 and Muse Ember 1.1 using the December 2026 catalog", () => {
+    assertCost("subquadratic/subq-savant-1.4", {
+      input: 0.1,
+      output: 0.5,
+      cacheRead: 0.01,
       cacheWrite: 0,
     })
-    assert.ok(
-      !TEMPORARY_PRICING.some((pricing) =>
-        pricing.models.includes("thinkingmachines/inkling-2-small:free"),
-      ),
-      "the source publishes no fixed expiry for this free tier",
-    )
+    for (const id of ["meta/muse-ember-1.1:free", "stealth/tinsel-alpha:free"]) {
+      assert.equal(MODEL_COSTS[id], undefined)
+      assert.ok(!TEMPORARY_PRICING.some((pricing) => pricing.models.includes(id)))
+    }
+
+    assertCost("meta/muse-ember-1.1", {
+      input: 0.07,
+      output: 0.35,
+      cacheRead: 0.002,
+      cacheWrite: 0,
+    })
+  })
+
+  it("uses the published Mistral 5 Flash and Nano rates", () => {
+    assertCost("mistral/mistral-5-flash", {
+      input: 0.21,
+      output: 0.6,
+      cacheRead: 0.025,
+      cacheWrite: 0,
+    })
+    assertCost("mistral/mistral-5-nano", {
+      input: 0.105,
+      output: 0.3,
+      cacheRead: 0.0125,
+      cacheWrite: 0,
+    })
+  })
+
+  it("uses the published Gemini Helium rates", () => {
+    assertCost("google/gemini-helium", {
+      input: 1.5,
+      output: 7.5,
+      cacheRead: 0.075,
+      cacheWrite: 0,
+    })
+    assert.equal(MODEL_COSTS["google/gemini-helium"]?.tiers, undefined)
+  })
+
+  it("uses the published Claude Sonnet 5.6, Claude Opus 5.6 and SubQ Savant 1.5 rates", () => {
+    assertCost("claude-sonnet-5-6", { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5 })
+    assertCost("claude-opus-5-6", { input: 4, output: 20, cacheRead: 0.2, cacheWrite: 5 })
+    assertCost("subquadratic/subq-savant-1.5", {
+      input: 0.1,
+      output: 0.5,
+      cacheRead: 0.01,
+      cacheWrite: 0,
+    })
+  })
+
+  it("drops the expired free variants and delisted Muse Spark contributor pricing", () => {
+    for (const id of [
+      "meta/muse-spark-1.2-contributor",
+      "meta/muse-spark-1.3-contributor",
+      "stealth/crux-alpha:free",
+      "subquadratic/subq-savant-1.4:free",
+    ]) {
+      assert.equal(MODEL_COSTS[id], undefined)
+      assert.ok(!TEMPORARY_PRICING.some((pricing) => pricing.models.includes(id)))
+    }
+  })
+
+  it("uses the official Inkling 2 Mini rates and drops the retired free model", () => {
+    assertCost("thinkingmachines/inkling-2-mini", {
+      input: 0.075,
+      output: 0.3,
+      cacheRead: 0.015,
+      cacheWrite: 0,
+    })
+    assert.equal(MODEL_COSTS["thinkingmachines/inkling-2-small:free"], undefined)
   })
 
   it("uses the documented base rates for context-dependent models", () => {
@@ -393,12 +451,6 @@ describe("MODEL_COSTS pricing overlay", () => {
       cacheWrite: 0,
     })
     assertCost("meta/muse-spark-1.3", { input: 1.25, output: 4.25, cacheRead: 0.15, cacheWrite: 0 })
-    assertCost("meta/muse-spark-1.3-contributor", {
-      input: 0.1,
-      output: 0.2,
-      cacheRead: 0.002,
-      cacheWrite: 0,
-    })
     assertCost("deepseek/deepseek-v4-flash-vision-exp", {
       input: 0.15,
       output: 0.6,
@@ -490,19 +542,25 @@ describe("MODEL_COSTS pricing overlay", () => {
     assert.equal(MODEL_COSTS["stealth/cat-jam:free"], undefined)
   })
 
+  it("keeps the last published Ergo cache-write estimate and uses the official Step 5 rates", () => {
+    assertCost("amazon/ergo-1.0", { input: 1, output: 3, cacheRead: 0.03, cacheWrite: 1.25 })
+    assertCost("stepfun/Step-5", { input: 1, output: 2.7, cacheRead: 0.1, cacheWrite: 0 })
+    assert.equal(MODEL_COSTS["stepfun/Step-5-Preview"], undefined)
+  })
+
   it("tracks pricing provenance", () => {
     assert.equal(PRICING_SOURCE_URL, "https://commandcode.ai/docs/resources/pricing-limits")
-    assert.equal(PRICING_LAST_VERIFIED, "2026-11-20")
+    assert.equal(PRICING_LAST_VERIFIED, "2026-12-22")
   })
 
   it("fails once temporary pricing needs review", () => {
-    const today = new Date().toISOString().slice(0, 10)
+    const now = Date.now()
     for (const pricing of TEMPORARY_PRICING) {
-      assert.match(pricing.expiresOn, /^\d{4}-\d{2}-\d{2}$/)
+      assert.match(pricing.expiresAt, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/)
       assert.ok(pricing.models.length > 0)
       assert.ok(
-        pricing.expiresOn >= today,
-        `${pricing.description} for ${pricing.models.join(", ")} needs recheck after ${pricing.expiresOn}; refresh MODEL_COSTS`,
+        now < Date.parse(pricing.expiresAt),
+        `${pricing.description} for ${pricing.models.join(", ")} needs recheck at ${pricing.expiresAt}; refresh MODEL_COSTS`,
       )
       for (const modelId of pricing.models) {
         assert.ok(MODEL_COSTS[modelId], `${modelId} should have a temporary price entry`)

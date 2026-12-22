@@ -95,6 +95,14 @@ describe("commandCodeModelsFromApiResponse()", () => {
   })
 
   it("routes each model to the wire its endpoints advertise", () => {
+    assert.equal(
+      apiForModelId("thinkingmachines/inkling-2-mini", ["/chat/completions"]),
+      "openai-completions",
+    )
+    assert.equal(
+      apiForModelId("google/gemini-4-neon", ["/chat/completions", "/responses"]),
+      "openai-responses",
+    )
     assert.equal(apiForModelId("claude-sonnet-4-6"), "anthropic-messages")
     assert.equal(apiForModelId("claude-sonnet-4-6", ["/messages"]), "anthropic-messages")
     // Claude never moves off Messages, even if a catalog lists Responses by mistake.
@@ -174,8 +182,9 @@ describe("commandCodeModelsFromApiResponse()", () => {
     const effortsById = {
       "claude-fable-5-2": ["low", "medium", "high", "xhigh", "max"],
       "google/gemini-4-carbon": ["low", "medium", "high"],
+      "google/gemini-4-neon": ["low", "medium", "high", "xhigh"],
       "meta/muse-ember": ["low", "medium", "high", "xhigh", "max"],
-      "thinkingmachines/inkling-2-small:free": ["low", "medium", "high", "max"],
+      "thinkingmachines/inkling-2-mini": ["off", "low", "medium", "high", "max"],
     }
     for (const [id, efforts] of Object.entries(effortsById)) {
       assert.deepEqual(inputModalitiesForModel(id), ["text", "image"], id)
@@ -185,11 +194,12 @@ describe("commandCodeModelsFromApiResponse()", () => {
       })
       assert.equal(model?.reasoning, true, id)
       assert.deepEqual(thinkingMetadataForModel(id)?.thinking?.efforts, efforts, id)
-      if (id === "thinkingmachines/inkling-2-small:free") {
-        assert.equal(model?.maxTokens, 131_072)
-      }
     }
-    for (const id of ["reflection/beam:free", "stealth/crouton-alpha"]) {
+    for (const id of [
+      "reflection/beam:free",
+      "stealth/crouton-alpha",
+      "thinkingmachines/inkling-2-small:free",
+    ]) {
       assert.equal(MODEL_REASONING[id], undefined, id)
       assert.equal(MODEL_EFFORTS[id], undefined, id)
       assert.equal(MODEL_MAX_OUTPUT_TOKENS[id], undefined, id)
@@ -213,14 +223,14 @@ describe("commandCodeModelsFromApiResponse()", () => {
       efforts: ["off", "high"],
     },
     {
-      id: "recursive/flint-v1.0:free",
-      name: "Flint",
+      id: "recursive/flint-v1.1:free",
+      name: "Flint 1.1",
       contextLength: 262_144,
       input: ["text"],
       efforts: undefined,
     },
   ]) {
-    it(`advertises the command-code@1.89.2 capabilities and API routing for ${id}`, () => {
+    it(`advertises the reviewed CLI capabilities and API routing for ${id}`, () => {
       assert.deepEqual(inputModalitiesForModel(id), input)
       assert.equal(MODEL_REASONING[id], true)
       assert.deepEqual(MODEL_EFFORTS[id], efforts)
@@ -265,6 +275,66 @@ describe("commandCodeModelsFromApiResponse()", () => {
     })
     assert.equal(models[0]?.reasoning, true)
     assert.equal(models[0]?.maxTokens, 131_072)
+  })
+
+  it("uses the refreshed GPT-6.3 Astra, Muse Ember and SubQ metadata", () => {
+    for (const [id, efforts] of [
+      ["gpt-6.3-astra", ["low", "medium", "high", "xhigh", "max"]],
+      ["meta/muse-ember-1.1", ["low", "medium", "high", "xhigh", "max"]],
+      ["subquadratic/subq-savant-1.4", ["low", "high", "max"]],
+    ] as const) {
+      assert.deepEqual(inputModalitiesForModel(id), ["text", "image"])
+      assert.equal(MODEL_REASONING[id], true)
+      assert.deepEqual(thinkingMetadataForModel(id)?.thinking?.efforts, efforts)
+    }
+    assert.equal(MODEL_INPUT_MODALITIES["stealth/tinsel-alpha:free"], undefined)
+    assert.equal(MODEL_REASONING["stealth/tinsel-alpha:free"], undefined)
+  })
+
+  it("advertises vision and reasoning for Mistral 5 Flash and Nano", () => {
+    for (const id of ["mistral/mistral-5-flash", "mistral/mistral-5-nano"]) {
+      assert.deepEqual(inputModalitiesForModel(id), ["text", "image"])
+      assert.equal(MODEL_REASONING[id], true)
+      assert.deepEqual(thinkingMetadataForModel(id)?.thinking?.efforts, ["low", "high", "max"])
+    }
+  })
+
+  it("advertises image input and selectable reasoning for Gemini Helium", () => {
+    const id = "google/gemini-helium"
+    const [model] = commandCodeModelsFromApiResponse({
+      object: "list",
+      data: [
+        {
+          ...API_RESPONSE.data[0],
+          id,
+          name: "Gemini Helium",
+          supported_endpoints: ["/chat/completions", "/responses"],
+        },
+      ],
+    })
+    assert.equal(model?.api, "openai-responses")
+    assert.equal(model.reasoning, true)
+    assert.deepEqual(inputModalitiesForModel(id), ["text", "image"])
+    assert.deepEqual(thinkingMetadataForModel(id)?.thinking?.efforts, [
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+    ])
+  })
+
+  it("advertises reasoning controls for Crux Alpha and MiMo V2.6 models", () => {
+    const crux = "stealth/crux-alpha:free"
+    assert.deepEqual(inputModalitiesForModel(crux), ["text", "image"])
+    for (const id of [
+      crux,
+      "xiaomi/mimo-v2.6-flash",
+      "xiaomi/mimo-v2.6-pro",
+      "xiaomi/mimo-v2.6-pro-ultraspeed",
+    ]) {
+      assert.equal(MODEL_REASONING[id], true)
+      assert.deepEqual(thinkingMetadataForModel(id)?.thinking?.efforts, ["off", "high"])
+    }
   })
 
   it("advertises the refreshed Max Prime and paid Ling capabilities", () => {

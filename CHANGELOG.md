@@ -6,6 +6,56 @@
 - Apply the selection to live discovery, cache startup, offline fallback and `/commandcode-refresh`. Keep the last valid selection after an invalid edit and report enabled models missing from the live catalog.
 - Limit capability metadata checks and synchronization to enabled models. Retain metadata for disabled models and models missing from the CLI catalog. A CLI version change alone is informational.
 
+## 0.8.12 - 2026-12-22
+
+- Refresh the capability snapshot to `command-code@1.100.1`, carrying the automated catalog update from [#256](https://github.com/patlux/pi-commandcode-provider/pull/256). Gemini Helium now advertises image input and selectable reasoning levels in Pi and Oh My Pi. Endpoint routing is unchanged.
+- Add reviewed display prices for Gemini Helium, Claude Sonnet 5.6, Claude Opus 5.6, and SubQ Savant 1.5. The three December 22 arrivals are discoverable from the live Provider API; their image and reasoning capabilities still use conservative defaults until the official CLI catalog lists them. Estimates do not change what Command Code bills.
+- Remove Crux Alpha free preview pricing after its December 22 cutoff and removal from the Provider API. Reverify display pricing for all 117 advertised models.
+
+## 0.8.11 - 2026-12-18
+
+- Send `CommandCode-Session-Id` on Provider API Chat Completions, Responses and Messages requests. Keep the active conversation ID through compaction and use a temporary ID for early calls from sibling extensions when no other usable ID is available. Command Code requires the header for GOAT, Pro and Max accounts starting December 23 at 00:00 UTC. ([#252](https://github.com/patlux/pi-commandcode-provider/issues/252), [#253](https://github.com/patlux/pi-commandcode-provider/pull/253))
+- Refresh capability metadata to `command-code@1.100.0`. Mistral 5 Flash and Nano gain image input and reasoning controls. Remove the delisted Muse Spark 1.2 and 1.3 contributor variants from the capability and pricing snapshots. ([#254](https://github.com/patlux/pi-commandcode-provider/pull/254))
+- Remove the expired SubQ Savant 1.4 free tier; paid rates are unchanged. Track the Crux Alpha free preview cutoff of December 22 at 00:00 UTC. Add the published Mistral 5 Flash and Nano rates and reverify display pricing for all 114 advertised models. ([#254](https://github.com/patlux/pi-commandcode-provider/pull/254))
+- Update the compatibility smoke test for the Oh My Pi 19 model-list display name. ([#251](https://github.com/patlux/pi-commandcode-provider/pull/251), [#254](https://github.com/patlux/pi-commandcode-provider/pull/254))
+
+### Contributors
+
+- @HerbertGao — implemented the Provider API session ID support and startup regression tests in [#253](https://github.com/patlux/pi-commandcode-provider/pull/253).
+- @sandexzx — contributed the Oh My Pi model-list test fix in [#251](https://github.com/patlux/pi-commandcode-provider/pull/251), carried forward in [#254](https://github.com/patlux/pi-commandcode-provider/pull/254).
+
+## 0.8.10 - 2026-12-15
+
+- Refresh the capability snapshot to `command-code@1.96.2`. Crux Alpha gains image input, reasoning and selectable efforts. MiMo V2.6 Flash, Pro and Pro UltraSpeed gain reasoning controls. Flint 1.1 replaces Flint 1.0; MiniMax M4, SubQ Savant 1.4 and Inkling 2 Small also gain image and reasoning metadata. GPT-6.3 Astra, Muse Ember 1.1 and the SubQ Savant free variant gain image input and reasoning controls. Endpoint routing is unchanged. ([#240](https://github.com/patlux/pi-commandcode-provider/pull/240), [#241](https://github.com/patlux/pi-commandcode-provider/pull/241), [#245](https://github.com/patlux/pi-commandcode-provider/pull/245), [#247](https://github.com/patlux/pi-commandcode-provider/pull/247))
+- Refresh display pricing for the 115 advertised models. Add GPT-6.3 Astra (including its 272K input tier), Muse Ember 1.1, and the Crux Alpha preview. Update DeepSeek V4.1 Flash UltraFast to the lower published rate. Keep the paid rate for SubQ Savant 1.4 and restore its free variant until the published cutoff of December 17 at 08:00 UTC. Remove the expired Muse Ember free variant and the retired Tinsel Alpha pricing entry. Tracked promotions now use their exact UTC cutoff.
+- Ergo 1.0 keeps its last published cache-write estimate pending confirmation; the pricing report distinguishes that omission from an explicit zero. ([#240](https://github.com/patlux/pi-commandcode-provider/pull/240))
+
+### Contributors
+
+- @sandexzx — contributed the initial 1.96.1 catalogue and pricing update in [#243](https://github.com/patlux/pi-commandcode-provider/pull/243), carried forward in [#245](https://github.com/patlux/pi-commandcode-provider/pull/245).
+- @pierreraby — verified the catalogue and pricing changes, added regression tests, and prepared the release.
+
+## 0.8.9 - 2026-12-03
+
+- Refresh the capability snapshot to `command-code@1.94.0`. GLM-5.4 gains image input and reasoning controls, Ergo 1.0 gains reasoning controls, and both gain explicit output limits. Step 5 replaces Step 5 Preview. Endpoint routing is unchanged. ([#236](https://github.com/patlux/pi-commandcode-provider/pull/236), [#238](https://github.com/patlux/pi-commandcode-provider/pull/238))
+- Add verified display pricing for Ergo 1.0, Step 5, GLM-5.4, and MiniMax M4. The pricing snapshot covers all 108 models advertised at verification. ([#236](https://github.com/patlux/pi-commandcode-provider/pull/236), [#237](https://github.com/patlux/pi-commandcode-provider/pull/237), [#238](https://github.com/patlux/pi-commandcode-provider/pull/238))
+- Clarify that costs shown in Pi are estimates based on public rates. Check Command Code Studio for the amount actually charged.
+
+### Contributors
+
+- @pierreraby — verified catalog metadata and pricing, updated the documentation, and prepared this release.
+
+## 0.8.8 - 2026-11-28
+
+- Explain `403 MODEL_NOT_IN_PLAN` as a refusal for the selected model on the current subscription, not a sign-in failure. The model picker is unchanged; the public catalog does not describe per-account access. ([#233](https://github.com/patlux/pi-commandcode-provider/issues/233), [#234](https://github.com/patlux/pi-commandcode-provider/pull/234))
+- Refresh the capability snapshot to `command-code@1.93.5`. Gemini 4 Neon and Inkling 2 Mini gain image input, reasoning and selectable efforts. Add Inkling 2 Mini display pricing ($0.075 input / $0.30 output / $0.015 cache read per million tokens, no published cache-write rate) and remove pricing and capabilities for the retired Inkling 2 Small free model. The Provider API still advertises 105 models; other prices and endpoint routing rules are unchanged. ([#231](https://github.com/patlux/pi-commandcode-provider/pull/231), [#232](https://github.com/patlux/pi-commandcode-provider/pull/232))
+- Keep the Oh My Pi compatibility test working with current CLI versions that reject `--no-tools` when loading extensions. There is no runtime change for this test fix. ([#232](https://github.com/patlux/pi-commandcode-provider/pull/232))
+
+### Contributors
+
+- @JaimeGonzalezVallejo — reported the model-specific plan refusal and supplied comparative request results. ([#233](https://github.com/patlux/pi-commandcode-provider/issues/233))
+- @pierreraby — verified catalog and pricing changes, implemented the diagnostic and tests, and prepared this release.
+
 ## 0.8.7 - 2026-11-20
 
 - On Pi, use `/commandcode-zdr on` or `/commandcode-zdr off` to change the zero-data-retention opt-in for the next request and persist it in the agent directory's `settings.json`. Project settings cannot override this global setting. `/commandcode-zdr` shows the effective state, which is also included in status and diagnostics; the quota command uses the current opt-in. `CMD_ZDR=1` and its legacy alias `COMMANDCODE_ZDR=1` still take precedence and remain the only opt-in on Oh My Pi. ZDR stays off by default. ([#227](https://github.com/patlux/pi-commandcode-provider/pull/227))
