@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Configure model selection in the fork with `commandcode-models.ini`. The default selection enables 19 models and supports a separate INI through `COMMANDCODE_MODELS_CONFIG`.
+- Configure model selection in the fork with `commandcode-models.ini`. The default selection enables the 24 text models plus the free models (28 total), and supports a separate INI through `COMMANDCODE_MODELS_CONFIG`.
 - Apply the selection to live discovery, cache startup, offline fallback and `/commandcode-refresh`. Keep the last valid selection after an invalid edit and report enabled models missing from the live catalog.
 - Limit capability metadata checks and synchronization to enabled models. Retain metadata for disabled models and models missing from the CLI catalog. A CLI version change alone is informational.
 

@@ -17,25 +17,34 @@ import {
 } from "../src/models.ts"
 
 export const DEFAULT_ENABLED_IDS = [
-  "zai-org/GLM-5.2",
-  "zai-org/GLM-5.3",
-  "tencent/hy3-paid",
-  "Qwen/Qwen3.8-27B",
-  "inclusionai/ling-3.1-flash",
-  "inclusionai/ling-3.1-flash-1019",
+  "Qwen/Qwen3.8-Flash",
+  "Qwen/Qwen3.8-Omni-Flash",
+  "claude-haiku-5-5",
   "deepseek/deepseek-v4-flash",
+  "deepseek/deepseek-v4-flash-vision-exp",
   "deepseek/deepseek-v4.1-flash",
   "deepseek/deepseek-v4.1-flash-fast",
-  "moonshotai/Kimi-K2.7-Code",
-  "z-ai/glm-5.3-flash",
-  "meituan/LongCat-2.0",
-  "MiniMaxAI/MiniMax-M3",
-  "google/gemini-3.8-flash",
-  "google/gemini-3.7-flash",
-  "claude-haiku-5-5",
   "gpt-6-luna",
+  "inclusionai/ling-3.1-flash",
+  "inclusionai/ling-3.1-flash-1019",
+  "meituan/LongCat-2.0",
+  "meta/muse-ember",
+  "meta/muse-ember-1.1",
+  "minimax/minimax-m3.1-flash",
+  "mistral/mistral-5-nano",
+  "moonshotai/Kimi-K3.2-Flash",
+  "recursive/flint-v1.1:free",
+  "reflection/beam-contributor:free",
+  "stealth/crux-alpha:free",
   "stealth/glyph-cluster:free",
   "subquadratic/subq-savant-1.4",
+  "subquadratic/subq-savant-1.5",
+  "tencent/hy3-paid",
+  "tencent/hy4-flash",
+  "tencent/hy4.1-flash",
+  "xiaomi/mimo-v2.6-flash",
+  "xiaomi/mimo-v2.6-pro",
+  "z-ai/glm-5.3-flash",
 ].sort()
 
 describe("model selection INI", () => {
@@ -78,7 +87,7 @@ describe("model selection INI", () => {
     const contents = await readFile(path, "utf8")
     assert.match(contents, /^thinkingmachines\/inkling-2-small:free = false$/m)
     assert.match(contents, /^gpt-5\.6-luna = false$/m)
-    assert.match(contents, /xiaomi\/mimo-v2.6-pro = false/)
+    assert.match(contents, /^google\/gemini-3.8-flash = false$/m)
     assert.equal(getCommandCodeModelsConfigPath({ COMMANDCODE_MODELS_CONFIG: path }), path)
   })
 

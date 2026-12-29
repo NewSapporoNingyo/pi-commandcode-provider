@@ -111,7 +111,7 @@ xiaomi/mimo-v2.6-pro = false
 
 Only exact, case-sensitive IDs set to `true` appear in the model picker. Entries set to `false` and unlisted IDs are disabled. You can add a new model's exact Provider API ID to enable it. The file supports UTF-8 (including BOM), LF or CRLF, blank lines, and whole-line `;` or `#` comments. Duplicate IDs, unknown sections and values other than `true` or `false` produce a file-and-line warning. An empty `[models]` section disables every Command Code model.
 
-The default GOAT selection was verified on 2026-11-23 and enables 19 models. It includes 15 models with at least $40 in monthly credits, the free models SubQ Savant 1.4 and Glyph Cluster, and the low-cost models GPT-6 Luna and Claude Haiku 5.5. The INI labels each group. [GOAT model list and credits](https://commandcode.ai/docs/plans/goat)
+The default selection was verified on 2026-12-29 and enables 28 models: the 24 text models with more than 3800 req/5h and the free models Flint 1.1, Beam 1.0 Contributor, Glyph Cluster and Crux Alpha. Decision models such as Jev are out of scope. The INI labels each group. [GOAT model list and credits](https://commandcode.ai/docs/plans/goat)
 
 Future models stay disabled until you explicitly enable them. Refresh and metadata synchronization preserve your INI. To keep your edits across package updates, point `COMMANDCODE_MODELS_CONFIG` to an independent INI.
 
